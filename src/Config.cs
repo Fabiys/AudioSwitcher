@@ -29,14 +29,41 @@ namespace AudioSwitcher
         [DataMember] public DeviceSlot DeviceB { get; set; }
         [DataMember] public int HotkeyModifiers { get; set; }
         [DataMember] public int HotkeyKey { get; set; }
+        [DataMember] public bool CompactMode { get; set; }
+        [DataMember] public bool AutoPosition { get; set; }
+        [DataMember] public int OffsetFromTrayPx { get; set; }
+        [DataMember] public int ManualOffsetX { get; set; }
+        [DataMember] public int ManualY { get; set; }
+        [DataMember] public bool ShowTrayIcon { get; set; }
+
+        public AppConfig()
+        {
+            SetWidgetDefaults();
+        }
+
+        [OnDeserializing]
+        private void OnDeserializing(StreamingContext context)
+        {
+            SetWidgetDefaults();
+        }
+
+        private void SetWidgetDefaults()
+        {
+            CompactMode = false;
+            AutoPosition = true;
+            OffsetFromTrayPx = 6;
+            ManualOffsetX = -1;
+            ManualY = -1;
+            ShowTrayIcon = false;
+        }
 
         public static AppConfig CreateDefault()
         {
             AppConfig cfg = new AppConfig();
             string defaultAId = "{0.0.0.00000000}.{8015451b-a597-4aa5-b8fb-07c38cb62fdf}";
-            string defaultBId = "{0.0.0.00000000}.{a89dcebe-c83e-4e58-b841-955dba03d705}";
+            string defaultBId = "{0.0.0.00000000}.{c366867b-6117-4abe-9dd9-ec402c2d52c6}";
             string defaultAName = "Динамики (Realtek(R) Audio)";
-            string defaultBName = "Динамики (Steam Streaming Microphone)";
+            string defaultBName = "Динамики (Sound Blaster Z SE)";
 
             try
             {
@@ -289,6 +316,8 @@ namespace AudioSwitcher
                     }
                     if (string.IsNullOrEmpty(loaded.DeviceA.Label)) loaded.DeviceA.Label = "Устр. 1";
                     if (string.IsNullOrEmpty(loaded.DeviceB.Label)) loaded.DeviceB.Label = "Устр. 2";
+                    if (loaded.OffsetFromTrayPx < 0) loaded.OffsetFromTrayPx = 6;
+                    if (loaded.OffsetFromTrayPx > 600) loaded.OffsetFromTrayPx = 600;
                     return loaded;
                 }
             }

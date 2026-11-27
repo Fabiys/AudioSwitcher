@@ -130,6 +130,7 @@ namespace AudioSwitcher
             Console.WriteLine("ConfigPath: " + ConfigManager.GetConfigPath());
             Console.WriteLine("DeviceA: " + cfg.DeviceA.DeviceId + " (" + cfg.DeviceA.Label + ")");
             Console.WriteLine("DeviceB: " + cfg.DeviceB.DeviceId + " (" + cfg.DeviceB.Label + ")");
+            Console.WriteLine("WidgetDefaults: Compact=" + cfg.CompactMode + ", AutoPos=" + cfg.AutoPosition + ", Offset=" + cfg.OffsetFromTrayPx + ", ShowTray=" + cfg.ShowTrayIcon);
 
             Console.WriteLine("=== CoreAudio Verification ===");
             List<AudioDeviceInfo> devices = CoreAudio.GetActiveRenderDevices();
@@ -145,17 +146,25 @@ namespace AudioSwitcher
             }
             Console.WriteLine("DeviceA active=" + hasA + ", DeviceB active=" + hasB);
 
-            // Non-destructive PolicyConfig COM verification against currently active default device
             bool policyOk = CoreAudio.SetDefaultRenderDevice(curDefault);
             Console.WriteLine("IPolicyConfig SetDefaultEndpoint(current): " + policyOk);
 
             Console.WriteLine("=== Renderer Verification ===");
+            Size fullSz = IconRenderer.MeasureWidgetSize(cfg.DeviceB.Label, false, 1.0f, 48);
+            Size compSz = IconRenderer.MeasureWidgetSize(cfg.DeviceB.Label, true, 1.0f, 48);
+            using (Bitmap bFull = IconRenderer.RenderWidgetPill(fullSz.Width, fullSz.Height, DeviceIconKind.Headphones, cfg.DeviceB.Label, false, false, false, true, false, 1.0f, null))
+            using (Bitmap bComp = IconRenderer.RenderWidgetPill(compSz.Width, compSz.Height, DeviceIconKind.Speakers, cfg.DeviceA.Label, true, true, false, false, false, 1.0f, null))
             using (Icon icHp = IconRenderer.CreateTrayIcon(DeviceIconKind.Headphones, true, false))
             using (Icon icSp = IconRenderer.CreateTrayIcon(DeviceIconKind.Speakers, true, false))
             {
+                Console.WriteLine(string.Format("WidgetFull: {0}x{1}, WidgetCompact: {2}x{3}",
+                    bFull.Width, bFull.Height, bComp.Width, bComp.Height));
                 Console.WriteLine(string.Format("TrayIcons: {0}x{1}, {2}x{3}",
                     icHp.Width, icHp.Height, icSp.Width, icSp.Height));
             }
+
+            TaskbarPlacement probe = TaskbarLocator.ComputePlacement(cfg, fullSz);
+            Console.WriteLine("ShellTrayProbe valid=" + probe.IsValid);
 
             return (devices.Count > 0 && hasA && hasB && policyOk) ? 0 : 1;
         }

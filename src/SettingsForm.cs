@@ -24,6 +24,10 @@ namespace AudioSwitcher
         private ComboBox _cmbIconB;
         private TextBox _txtLabelB;
 
+        private CheckBox _chkCompact;
+        private CheckBox _chkAutoPos;
+        private NumericUpDown _numOffset;
+        private CheckBox _chkShowTray;
         private CheckBox _chkAutoStart;
         private TextBox _txtHotkey;
 
@@ -100,14 +104,14 @@ namespace AudioSwitcher
 
         private void BuildUi()
         {
-            const int formW = 548;
+            const int formW = 560;
             const int padX = 18;
-            const int contentW = formW - padX * 2; // 512
+            const int contentW = formW - padX * 2; // 524
 
             int y = 14;
             Label hdr = new Label
             {
-                Text = "Выберите два аудиовыхода, между которыми переключаться одним кликом по иконке в трее:",
+                Text = "Выберите два аудиовыхода для переключения одним кликом по виджету на панели задач:",
                 Location = new Point(padX, y),
                 Size = new Size(contentW, 38),
                 ForeColor = _mutedTextColor
@@ -122,33 +126,76 @@ namespace AudioSwitcher
             Button btnSwap = CreateStyledButton("Поменять устройства местами", new Point((formW - 250) / 2, y), new Size(250, 30), false);
             btnSwap.Click += OnSwapClick;
             Controls.Add(btnSwap);
-            y += 38;
+            y += 40;
 
             Panel cardB = CreateDeviceCard("Устройство 2", new Point(padX, y), contentW, out _cmbDevB, out _cmbIconB, out _txtLabelB);
             Controls.Add(cardB);
-            y += cardB.Height + 16;
+            y += cardB.Height + 14;
+
+            _chkCompact = new CheckBox
+            {
+                Text = "Компактный виджет (только иконка без текста)",
+                Location = new Point(padX + 2, y),
+                Size = new Size(contentW - 4, 24),
+                ForeColor = _textColor
+            };
+            Controls.Add(_chkCompact);
+            y += 28;
+
+            _chkAutoPos = new CheckBox
+            {
+                Text = "Автопозиция слева от трея, отступ (px):",
+                Location = new Point(padX + 2, y),
+                Size = new Size(320, 24),
+                ForeColor = _textColor
+            };
+            _chkAutoPos.CheckedChanged += (s, e) => { _numOffset.Enabled = _chkAutoPos.Checked; };
+
+            _numOffset = new NumericUpDown
+            {
+                Location = new Point(padX + 328, y - 1),
+                Size = new Size(78, 25),
+                Minimum = 0,
+                Maximum = 600,
+                BackColor = _inputBgColor,
+                ForeColor = _textColor,
+                BorderStyle = BorderStyle.FixedSingle
+            };
+            Controls.Add(_chkAutoPos);
+            Controls.Add(_numOffset);
+            y += 28;
+
+            _chkShowTray = new CheckBox
+            {
+                Text = "Дополнительно показывать значок в системном трее",
+                Location = new Point(padX + 2, y),
+                Size = new Size(contentW - 4, 24),
+                ForeColor = _textColor
+            };
+            Controls.Add(_chkShowTray);
+            y += 28;
 
             _chkAutoStart = new CheckBox
             {
                 Text = "Запускать вместе с Windows",
                 Location = new Point(padX + 2, y),
-                AutoSize = true,
+                Size = new Size(contentW - 4, 24),
                 ForeColor = _textColor
             };
             Controls.Add(_chkAutoStart);
-            y += 34;
+            y += 32;
 
             Label lblHot = new Label
             {
                 Text = "Горячая клавиша:",
                 Location = new Point(padX + 2, y + 3),
-                Size = new Size(138, 22),
+                Size = new Size(140, 22),
                 ForeColor = _textColor
             };
 
             _txtHotkey = new TextBox
             {
-                Location = new Point(padX + 145, y + 1),
+                Location = new Point(padX + 148, y + 1),
                 Size = new Size(258, 25),
                 BackColor = _inputBgColor,
                 ForeColor = _textColor,
@@ -158,19 +205,19 @@ namespace AudioSwitcher
             };
             _txtHotkey.KeyDown += OnHotkeyKeyDown;
 
-            Button btnClearHot = CreateStyledButton("Сброс", new Point(padX + contentW - 96, y), new Size(96, 27), false);
+            Button btnClearHot = CreateStyledButton("Сброс", new Point(padX + contentW - 104, y), new Size(104, 27), false);
             btnClearHot.Click += (s, e) => { _hotkeyMods = 0; _hotkeyVk = 0; _txtHotkey.Text = "Нет"; };
 
             Controls.AddRange(new Control[] { lblHot, _txtHotkey, btnClearHot });
             y += 44;
 
-            Button btnTest = CreateStyledButton("Переключить сейчас", new Point(padX, y), new Size(176, 34), false);
+            Button btnTest = CreateStyledButton("Переключить сейчас", new Point(padX, y), new Size(180, 34), false);
             btnTest.Click += (s, e) => { SaveToOwner(); _ownerBtn.ToggleAudioDevice(); };
 
-            Button btnCancel = CreateStyledButton("Отмена", new Point(padX + contentW - 98, y), new Size(98, 34), false);
+            Button btnCancel = CreateStyledButton("Отмена", new Point(padX + contentW - 100, y), new Size(100, 34), false);
             btnCancel.Click += (s, e) => Close();
 
-            Button btnOk = CreateStyledButton("Сохранить", new Point(padX + contentW - 98 - 10 - 112, y), new Size(112, 34), true);
+            Button btnOk = CreateStyledButton("Сохранить", new Point(padX + contentW - 100 - 10 - 116, y), new Size(116, 34), true);
             btnOk.Click += (s, e) => { SaveToOwner(); Close(); };
 
             Controls.AddRange(new Control[] { btnTest, btnOk, btnCancel });
@@ -325,6 +372,14 @@ namespace AudioSwitcher
             _txtLabelA.Text = cfg.DeviceA.Label;
             _txtLabelB.Text = cfg.DeviceB.Label;
 
+            _chkCompact.Checked = cfg.CompactMode;
+            _chkAutoPos.Checked = cfg.AutoPosition;
+            int off = cfg.OffsetFromTrayPx;
+            if (off < 0) off = 0;
+            if (off > 600) off = 600;
+            _numOffset.Value = off;
+            _numOffset.Enabled = cfg.AutoPosition;
+            _chkShowTray.Checked = cfg.ShowTrayIcon;
             _chkAutoStart.Checked = ConfigManager.IsAutoStartEnabled();
             _txtHotkey.Text = FormatHotkey(_hotkeyMods, _hotkeyVk);
         }
@@ -437,6 +492,10 @@ namespace AudioSwitcher
             cfg.DeviceA.Label = string.IsNullOrWhiteSpace(_txtLabelA.Text) ? "Устр. 1" : _txtLabelA.Text.Trim();
             cfg.DeviceB.Label = string.IsNullOrWhiteSpace(_txtLabelB.Text) ? "Устр. 2" : _txtLabelB.Text.Trim();
 
+            cfg.CompactMode = _chkCompact.Checked;
+            cfg.AutoPosition = _chkAutoPos.Checked;
+            cfg.OffsetFromTrayPx = (int)_numOffset.Value;
+            cfg.ShowTrayIcon = _chkShowTray.Checked;
             cfg.HotkeyModifiers = _hotkeyMods;
             cfg.HotkeyKey = _hotkeyVk;
 
