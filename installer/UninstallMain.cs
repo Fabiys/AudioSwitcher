@@ -395,7 +395,7 @@ namespace AudioSwitcherUninstall
 
             Label lblPub = new Label
             {
-                Text = "Издатель: " + UninstallerCore.PublisherName,
+                Text = "Переключатель аудиовыходов на панели задач Windows",
                 Location = new Point(66, 38),
                 Size = new Size(contentW - 80, 20),
                 ForeColor = _mutedColor

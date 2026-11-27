@@ -444,7 +444,7 @@ namespace AudioSwitcherSetup
 
             Label lblPub = new Label
             {
-                Text = "Издатель: " + InstallerCore.PublisherName + "  •  Переключатель звука в трее",
+                Text = "Переключатель аудиовыходов на панели задач Windows",
                 Location = new Point(66, 38),
                 Size = new Size(contentW - 80, 20),
                 ForeColor = _mutedColor

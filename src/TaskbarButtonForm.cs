@@ -38,10 +38,6 @@ namespace AudioSwitcher
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
 
-        [DllImport("user32.dll")]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool SetForegroundWindow(IntPtr hWnd);
-
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern uint RegisterWindowMessage(string lpString);
 
@@ -63,7 +59,6 @@ namespace AudioSwitcher
         private CoreAudio.AudioWatcher _audioWatcher;
         private ConfigManager.TrayPromoteWatcher _trayWatcher;
         private readonly NotifyIcon _trayIcon;
-        private readonly ContextMenuStrip _menu;
         private readonly TaskbarWidgetWindow _widget;
         private readonly HoverTooltipWindow _tooltip;
         private readonly Timer _syncTimer;
@@ -81,7 +76,7 @@ namespace AudioSwitcher
         private bool _isFallbackDevice;
         private bool _hotkeyRegistered;
         private SettingsForm _openSettings;
-        private Font _boldMenuFont;
+        private ModernMenuPopup _openMenu;
 
         public TaskbarButtonForm(AppConfig config)
         {
@@ -93,12 +88,7 @@ namespace AudioSwitcher
             Location = new Point(-32000, -32000);
             Size = new Size(1, 1);
 
-            _menu = new ContextMenuStrip();
-            _menu.Renderer = new DarkMenuRenderer();
-            _menu.Opening += OnMenuOpening;
-
             _trayIcon = new NotifyIcon();
-            _trayIcon.ContextMenuStrip = _menu;
             _trayIcon.MouseClick += OnTrayMouseClick;
 
             _widget = new TaskbarWidgetWindow();
@@ -187,7 +177,7 @@ namespace AudioSwitcher
             uint dwEventThread,
             uint dwmsEventTime)
         {
-            if (_disposingOrDisposed() || !IsHandleCreated) return;
+            if (IsDisposed || Disposing || !IsHandleCreated) return;
             if (_zSyncQueued) return;
             _zSyncQueued = true;
             try
@@ -195,7 +185,7 @@ namespace AudioSwitcher
                 BeginInvoke((Action)(() =>
                 {
                     _zSyncQueued = false;
-                    if (!_disposingOrDisposed() && !_widget.IsDragging)
+                    if (!IsDisposed && !Disposing && !_widget.IsDragging)
                     {
                         _widget.EnsureZOrder();
                     }
@@ -205,11 +195,6 @@ namespace AudioSwitcher
             {
                 _zSyncQueued = false;
             }
-        }
-
-        private bool _disposingOrDisposed()
-        {
-            return IsDisposed || Disposing;
         }
 
         protected override void WndProc(ref Message m)
@@ -252,7 +237,7 @@ namespace AudioSwitcher
 
         private void OnWidgetManualMoved(Point screenPos)
         {
-            TaskbarPlacement probe = TaskbarLocator.ComputePlacement(_config, new Size(40, 36));
+            TaskbarPlacement probe = TaskbarLocator.ComputePlacement(_config, new Size(30, 30));
             if (probe.IsValid)
             {
                 _config.AutoPosition = false;
@@ -265,7 +250,7 @@ namespace AudioSwitcher
 
         private void OnWidgetHoverTooltipRequested(bool show, Rectangle anchorScreen)
         {
-            if (!show)
+            if (!show || (_openMenu != null && !_openMenu.IsDisposed && _openMenu.Visible))
             {
                 _tooltip.HideTooltip();
                 return;
@@ -278,11 +263,53 @@ namespace AudioSwitcher
             _tooltip.ShowTooltip(title, sub, anchorScreen, dark, scale);
         }
 
+        public ModernMenuPopup CreateMenuPopupInstance()
+        {
+            return new ModernMenuPopup(
+                () => _config,
+                ToggleAudioDevice,
+                devId =>
+                {
+                    CoreAudio.SetDefaultRenderDevice(devId);
+                    RefreshAudioState();
+                },
+                SwapLabelsAndIcons,
+                () =>
+                {
+                    _config.CompactMode = !_config.CompactMode;
+                    ConfigManager.Save(_config);
+                    SyncAll(true);
+                },
+                () => ConfigManager.SetAutoStart(!ConfigManager.IsAutoStartEnabled()),
+                () =>
+                {
+                    _config.ShowTrayIcon = !_config.ShowTrayIcon;
+                    ConfigManager.Save(_config);
+                    SyncAll(true);
+                },
+                OpenSettings,
+                () =>
+                {
+                    _trayIcon.Visible = false;
+                    Application.Exit();
+                });
+        }
+
         private void ShowContextMenuAt(Point screenPt)
         {
-            if (!IsHandleCreated) CreateHandle();
-            SetForegroundWindow(Handle);
-            _menu.Show(screenPt);
+            _tooltip.HideTooltip();
+            if (_openMenu != null && !_openMenu.IsDisposed)
+            {
+                _openMenu.Close();
+                _openMenu.Dispose();
+                _openMenu = null;
+                return;
+            }
+
+            float scale = TaskbarLocator.GetScaleForHwnd(_widget.ParentTaskbarHwnd);
+            _openMenu = CreateMenuPopupInstance();
+            _openMenu.FormClosed += (s, e) => { _openMenu = null; };
+            _openMenu.ShowAt(screenPt, scale);
         }
 
         public void RefreshAudioState()
@@ -332,7 +359,7 @@ namespace AudioSwitcher
 
             if (!_widget.IsDragging)
             {
-                TaskbarPlacement initial = TaskbarLocator.ComputePlacement(_config, new Size(40, 36));
+                TaskbarPlacement initial = TaskbarLocator.ComputePlacement(_config, new Size(30, 30));
                 float scale = initial.IsValid ? initial.DpiScale : TaskbarLocator.GetScaleForHwnd(IntPtr.Zero);
                 int trayH = initial.IsValid ? initial.TrayScreenRect.Height : (int)Math.Round(48 * scale);
                 Size pillSz = IconRenderer.MeasureWidgetSize(_activeLabel, _config.CompactMode, scale, trayH);
@@ -397,6 +424,15 @@ namespace AudioSwitcher
             RefreshAudioState();
         }
 
+        public void PreviewWidgetPlacement(bool compact, bool autoPos, int offsetFromTrayPx, bool showTrayIcon)
+        {
+            _config.CompactMode = compact;
+            _config.AutoPosition = autoPos;
+            _config.OffsetFromTrayPx = offsetFromTrayPx;
+            _config.ShowTrayIcon = showTrayIcon;
+            SyncAll(true);
+        }
+
         public void ApplyNewConfig(AppConfig updated)
         {
             _config = updated;
@@ -436,85 +472,10 @@ namespace AudioSwitcher
             {
                 ToggleAudioDevice();
             }
-        }
-
-        private void OnMenuOpening(object sender, System.ComponentModel.CancelEventArgs e)
-        {
-            _menu.Items.Clear();
-
-            string currentId = CoreAudio.GetDefaultRenderDeviceId();
-            bool isA = string.Equals(currentId, _config.DeviceA.DeviceId, StringComparison.OrdinalIgnoreCase);
-            string targetLabel = isA ? _config.DeviceB.Label : _config.DeviceA.Label;
-
-            ToolStripMenuItem toggleItem = new ToolStripMenuItem("Переключить на: " + targetLabel);
-            if (_boldMenuFont == null) _boldMenuFont = new Font(_menu.Font, FontStyle.Bold);
-            toggleItem.Font = _boldMenuFont;
-            toggleItem.Click += (s, args) => ToggleAudioDevice();
-            _menu.Items.Add(toggleItem);
-
-            _menu.Items.Add(new ToolStripSeparator());
-
-            List<AudioDeviceInfo> devices = CoreAudio.GetActiveRenderDevices();
-            foreach (AudioDeviceInfo dev in devices)
+            else if (e.Button == MouseButtons.Right)
             {
-                string idCopy = dev.Id;
-                ToolStripMenuItem devItem = new ToolStripMenuItem(dev.FriendlyName);
-                devItem.Checked = dev.IsDefault;
-                devItem.Click += (s, args) =>
-                {
-                    CoreAudio.SetDefaultRenderDevice(idCopy);
-                    RefreshAudioState();
-                };
-                _menu.Items.Add(devItem);
+                ShowContextMenuAt(Cursor.Position);
             }
-
-            _menu.Items.Add(new ToolStripSeparator());
-
-            ToolStripMenuItem compactItem = new ToolStripMenuItem("Компактный виджет (только иконка)");
-            compactItem.Checked = _config.CompactMode;
-            compactItem.Click += (s, args) =>
-            {
-                _config.CompactMode = !_config.CompactMode;
-                ConfigManager.Save(_config);
-                SyncAll(true);
-            };
-            _menu.Items.Add(compactItem);
-
-            ToolStripMenuItem swapItem = new ToolStripMenuItem("Поменять иконки/названия (Наушники <-> Колонки)");
-            swapItem.Click += (s, args) => SwapLabelsAndIcons();
-            _menu.Items.Add(swapItem);
-
-            ToolStripMenuItem trayToggleItem = new ToolStripMenuItem("Показывать значок в системном трее");
-            trayToggleItem.Checked = _config.ShowTrayIcon;
-            trayToggleItem.Click += (s, args) =>
-            {
-                _config.ShowTrayIcon = !_config.ShowTrayIcon;
-                ConfigManager.Save(_config);
-                SyncAll(true);
-            };
-            _menu.Items.Add(trayToggleItem);
-
-            ToolStripMenuItem autoStartItem = new ToolStripMenuItem("Запускать вместе с Windows");
-            autoStartItem.Checked = ConfigManager.IsAutoStartEnabled();
-            autoStartItem.Click += (s, args) =>
-            {
-                ConfigManager.SetAutoStart(!ConfigManager.IsAutoStartEnabled());
-            };
-            _menu.Items.Add(autoStartItem);
-
-            ToolStripMenuItem settingsItem = new ToolStripMenuItem("Настройки...");
-            settingsItem.Click += (s, args) => OpenSettings();
-            _menu.Items.Add(settingsItem);
-
-            _menu.Items.Add(new ToolStripSeparator());
-
-            ToolStripMenuItem exitItem = new ToolStripMenuItem("Выход");
-            exitItem.Click += (s, args) =>
-            {
-                _trayIcon.Visible = false;
-                Application.Exit();
-            };
-            _menu.Items.Add(exitItem);
         }
 
         protected override void Dispose(bool disposing)
@@ -542,6 +503,7 @@ namespace AudioSwitcher
                 }
                 if (_audioWatcher != null) _audioWatcher.Dispose();
                 if (_trayWatcher != null) _trayWatcher.Dispose();
+                if (_openMenu != null && !_openMenu.IsDisposed) _openMenu.Dispose();
                 if (_tooltip != null) _tooltip.Dispose();
                 if (_widget != null) _widget.Dispose();
                 if (_trayIcon != null)
@@ -550,39 +512,8 @@ namespace AudioSwitcher
                     if (_trayIcon.Icon != null) _trayIcon.Icon.Dispose();
                     _trayIcon.Dispose();
                 }
-                if (_menu != null) _menu.Dispose();
-                if (_boldMenuFont != null) _boldMenuFont.Dispose();
             }
             base.Dispose(disposing);
         }
-    }
-
-    internal class DarkMenuRenderer : ToolStripProfessionalRenderer
-    {
-        public DarkMenuRenderer() : base(new DarkColorTable()) { }
-
-        protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
-        {
-            e.TextColor = Color.FromArgb(242, 242, 242);
-            base.OnRenderItemText(e);
-        }
-    }
-
-    internal class DarkColorTable : ProfessionalColorTable
-    {
-        public override Color MenuStripGradientBegin { get { return Color.FromArgb(36, 36, 36); } }
-        public override Color MenuStripGradientEnd { get { return Color.FromArgb(36, 36, 36); } }
-        public override Color ToolStripDropDownBackground { get { return Color.FromArgb(36, 36, 36); } }
-        public override Color ImageMarginGradientBegin { get { return Color.FromArgb(36, 36, 36); } }
-        public override Color ImageMarginGradientMiddle { get { return Color.FromArgb(36, 36, 36); } }
-        public override Color ImageMarginGradientEnd { get { return Color.FromArgb(36, 36, 36); } }
-        public override Color MenuBorder { get { return Color.FromArgb(68, 68, 68); } }
-        public override Color MenuItemBorder { get { return Color.FromArgb(72, 148, 232); } }
-        public override Color MenuItemSelected { get { return Color.FromArgb(56, 56, 58); } }
-        public override Color SeparatorDark { get { return Color.FromArgb(65, 65, 65); } }
-        public override Color SeparatorLight { get { return Color.FromArgb(65, 65, 65); } }
-        public override Color CheckBackground { get { return Color.FromArgb(0, 120, 212); } }
-        public override Color CheckSelectedBackground { get { return Color.FromArgb(0, 120, 212); } }
-        public override Color CheckPressedBackground { get { return Color.FromArgb(0, 100, 185); } }
     }
 }
