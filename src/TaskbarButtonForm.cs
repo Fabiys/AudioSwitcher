@@ -25,6 +25,7 @@ namespace AudioSwitcher
 
         private AppConfig _config;
         private CoreAudio.AudioWatcher _audioWatcher;
+        private ConfigManager.TrayPromoteWatcher _trayWatcher;
         private readonly NotifyIcon _trayIcon;
         private readonly ContextMenuStrip _menu;
 
@@ -75,6 +76,7 @@ namespace AudioSwitcher
         {
             if (!IsHandleCreated) CreateHandle();
             ConfigManager.EnsureTrayIconPromoted();
+            _trayWatcher = new ConfigManager.TrayPromoteWatcher();
             try
             {
                 _audioWatcher = new CoreAudio.AudioWatcher(OnAudioChangedFromWorker);
@@ -83,16 +85,6 @@ namespace AudioSwitcher
 
             RefreshAudioState();
             ApplyHotkey();
-
-            Timer promoTimer = new Timer();
-            promoTimer.Interval = 900;
-            promoTimer.Tick += (s, args) =>
-            {
-                promoTimer.Stop();
-                promoTimer.Dispose();
-                ConfigManager.EnsureTrayIconPromoted();
-            };
-            promoTimer.Start();
         }
 
         protected override void WndProc(ref Message m)
@@ -288,6 +280,20 @@ namespace AudioSwitcher
             settingsItem.Click += (s, args) => OpenSettings();
             _menu.Items.Add(settingsItem);
 
+            ToolStripMenuItem taskbarIconsItem = new ToolStripMenuItem("Закрепить иконку на панели задач...");
+            taskbarIconsItem.Click += (s, args) =>
+            {
+                try
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ms-settings:taskbar")
+                    {
+                        UseShellExecute = true
+                    });
+                }
+                catch { }
+            };
+            _menu.Items.Add(taskbarIconsItem);
+
             _menu.Items.Add(new ToolStripSeparator());
 
             ToolStripMenuItem exitItem = new ToolStripMenuItem("Выход");
@@ -308,6 +314,7 @@ namespace AudioSwitcher
                     UnregisterHotKey(Handle, HOTKEY_ID);
                 }
                 if (_audioWatcher != null) _audioWatcher.Dispose();
+                if (_trayWatcher != null) _trayWatcher.Dispose();
                 if (_trayIcon != null)
                 {
                     _trayIcon.Visible = false;

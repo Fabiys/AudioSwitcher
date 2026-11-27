@@ -127,6 +127,81 @@ namespace AudioSwitcher
         [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Auto)]
         private static extern bool SendNotifyMessage(IntPtr hWnd, int Msg, IntPtr wParam, string lParam);
 
+        [System.Runtime.InteropServices.DllImport("advapi32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        private static extern int RegOpenKeyEx(IntPtr hKey, string lpSubKey, uint ulOptions, int samDesired, out IntPtr phkResult);
+
+        [System.Runtime.InteropServices.DllImport("advapi32.dll")]
+        private static extern int RegNotifyChangeKeyValue(IntPtr hKey, bool bWatchSubtree, int dwNotifyFilter, IntPtr hEvent, bool fAsynchronous);
+
+        [System.Runtime.InteropServices.DllImport("advapi32.dll")]
+        private static extern int RegCloseKey(IntPtr hKey);
+
+        public class TrayPromoteWatcher : IDisposable
+        {
+            private readonly System.Threading.ManualResetEvent _stopEvent = new System.Threading.ManualResetEvent(false);
+            private readonly System.Threading.Thread _thread;
+
+            public TrayPromoteWatcher()
+            {
+                _thread = new System.Threading.Thread(WatchLoop);
+                _thread.IsBackground = true;
+                _thread.Start();
+            }
+
+            private void WatchLoop()
+            {
+                IntPtr hKey = IntPtr.Zero;
+                try
+                {
+                    IntPtr hkcu = new IntPtr(unchecked((int)0x80000001));
+                    if (RegOpenKeyEx(hkcu, NotifySettingsPath, 0, 0x20019, out hKey) != 0 || hKey == IntPtr.Zero)
+                    {
+                        return;
+                    }
+
+                    using (var regEvent = new System.Threading.AutoResetEvent(false))
+                    {
+                        var handles = new System.Threading.WaitHandle[] { _stopEvent, regEvent };
+                        while (!_stopEvent.WaitOne(0))
+                        {
+                            int rc = RegNotifyChangeKeyValue(
+                                hKey,
+                                true,
+                                0x00000001 | 0x00000004,
+                                regEvent.SafeWaitHandle.DangerousGetHandle(),
+                                true);
+                            if (rc != 0) break;
+
+                            int idx = System.Threading.WaitHandle.WaitAny(handles);
+                            if (idx == 0) break;
+
+                            if (_stopEvent.WaitOne(250)) break;
+                            EnsureTrayIconPromoted();
+                        }
+                    }
+                }
+                catch { }
+                finally
+                {
+                    if (hKey != IntPtr.Zero)
+                    {
+                        try { RegCloseKey(hKey); } catch { }
+                    }
+                }
+            }
+
+            public void Dispose()
+            {
+                try { _stopEvent.Set(); } catch { }
+                try
+                {
+                    if (_thread != null && _thread.IsAlive) _thread.Join(500);
+                }
+                catch { }
+                try { _stopEvent.Dispose(); } catch { }
+            }
+        }
+
         public static bool EnsureTrayIconPromoted()
         {
             bool changed = false;
