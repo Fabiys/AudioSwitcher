@@ -1,0 +1,13 @@
+# Build artifacts & generated files
+*.exe
+app.ico
+
+# Local user configuration (contains machine-specific audio endpoint IDs)
+config.json
+
+# IDE / OS
+.vs/
+.vscode/
+*.user
+Thumbs.db
+desktop.ini
