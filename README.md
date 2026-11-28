@@ -16,38 +16,30 @@
 
 ## Скриншоты
 
+### Виджет на панели задач Windows 11
 <p align="center">
-  <img src="assets/screenshots/taskbar-widget.png" alt="Виджет на панели задач Windows 11" width="281" />
-  <br />
-  <sub><b>Виджет на панели задач Windows 11:</b> переключает аудиовыход в один клик (компактный режим или кнопка с подписью)</sub>
+  <img src="assets/screenshots/taskbar-preview.png" alt="Виджет на панели задач Windows 11" />
 </p>
 
-<table align="center">
-  <tr>
-    <td align="center" valign="top" width="44%">
-      <img src="assets/screenshots/context-menu.png" alt="Быстрое меню по правому клику" width="380" />
-      <br />
-      <sub><b>Быстрое меню (ПКМ)</b><br />Список активных выходов, переключение цикла и быстрый доступ к настройкам</sub>
-    </td>
-    <td align="center" valign="top" width="56%">
-      <img src="assets/screenshots/settings.png" alt="Настройки AudioSwitcher" width="500" />
-      <br />
-      <sub><b>Настройки Fluent UI</b><br />Устройства 2..N, размер и отступ от трея в реальном времени, режим трея и горячая клавиша</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" valign="top">
-      <img src="assets/screenshots/icons-grid.png" alt="Выбор из 30 значков устройств" width="460" />
-      <br />
-      <sub><b>30 векторных значков</b><br />Отдельные иконки и цвета для наушников, колонок, ТВ, ЦАП, микрофона и сценариев</sub>
-    </td>
-    <td align="center" valign="top">
-      <img src="assets/screenshots/installer.png" alt="Установщик AudioSwitcher 1.2.0" width="460" />
-      <br />
-      <sub><b>Установщик v1.2.0</b><br />Автономная установка без прав администратора с сохранением <code>config.json</code></sub>
-    </td>
-  </tr>
-</table>
+### Быстрое меню (ПКМ)
+<p align="center">
+  <img src="assets/screenshots/context-menu.png" alt="Быстрое меню по правому клику" />
+</p>
+
+### Настройки Fluent UI
+<p align="center">
+  <img src="assets/screenshots/settings.png" alt="Настройки AudioSwitcher" />
+</p>
+
+### Выбор из 30 значков устройств
+<p align="center">
+  <img src="assets/screenshots/icons-grid.png" alt="Выбор из 30 значков устройств" />
+</p>
+
+### Установщик v1.2.0
+<p align="center">
+  <img src="assets/screenshots/installer.png" alt="Установщик AudioSwitcher 1.2.0" />
+</p>
 
 ## Возможности
 
