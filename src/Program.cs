@@ -40,10 +40,9 @@ namespace AudioSwitcher
                 {
                     AppConfig cfg = ConfigManager.Load();
                     string cur = CoreAudio.GetDefaultRenderDeviceId();
-                    string target = string.Equals(cur, cfg.DeviceA.DeviceId, StringComparison.OrdinalIgnoreCase)
-                        ? cfg.DeviceB.DeviceId
-                        : cfg.DeviceA.DeviceId;
-                    bool ok = CoreAudio.SetDefaultRenderDevice(target);
+                    List<AudioDeviceInfo> active = CoreAudio.GetActiveRenderDevices();
+                    DeviceSlot targetSlot = ConfigManager.GetNextSlot(cfg, cur, active);
+                    bool ok = targetSlot != null && CoreAudio.SetDefaultRenderDevice(targetSlot.DeviceId);
                     SignalExistingInstance(ToggleEventName);
                     return ok ? 0 : 1;
                 }
@@ -70,7 +69,6 @@ namespace AudioSwitcher
             {
                 if (!createdNew)
                 {
-                    // Already running: open settings on the existing instance
                     SignalExistingInstance(SettingsEventName);
                     return 0;
                 }
@@ -128,9 +126,17 @@ namespace AudioSwitcher
             Console.WriteLine("=== Config Verification ===");
             AppConfig cfg = ConfigManager.Load();
             Console.WriteLine("ConfigPath: " + ConfigManager.GetConfigPath());
-            Console.WriteLine("DeviceA: " + cfg.DeviceA.DeviceId + " (" + cfg.DeviceA.Label + ")");
-            Console.WriteLine("DeviceB: " + cfg.DeviceB.DeviceId + " (" + cfg.DeviceB.Label + ")");
-            Console.WriteLine("WidgetDefaults: Compact=" + cfg.CompactMode + ", AutoPos=" + cfg.AutoPosition + ", Offset=" + cfg.OffsetFromTrayPx + ", ShowTray=" + cfg.ShowTrayIcon);
+            Console.WriteLine("ConfiguredCycleSlots: " + (cfg.Devices != null ? cfg.Devices.Count : 0));
+            if (cfg.Devices != null)
+            {
+                for (int i = 0; i < cfg.Devices.Count; i++)
+                {
+                    DeviceSlot s = cfg.Devices[i];
+                    Console.WriteLine(string.Format("  Slot[{0}]: {1} ({2}, icon={3})",
+                        i + 1, s.DeviceId, s.Label, (DeviceIconKind)s.IconKind));
+                }
+            }
+            Console.WriteLine("WidgetDefaults: ShowWidget=" + cfg.ShowWidget + ", IconSize=" + cfg.WidgetIconSizePx + ", Compact=" + cfg.CompactMode + ", AutoPos=" + cfg.AutoPosition + ", Offset=" + cfg.OffsetFromTrayPx + ", ShowTray=" + cfg.ShowTrayIcon);
 
             Console.WriteLine("=== CoreAudio Verification ===");
             List<AudioDeviceInfo> devices = CoreAudio.GetActiveRenderDevices();
@@ -138,35 +144,48 @@ namespace AudioSwitcher
             string curDefault = CoreAudio.GetDefaultRenderDeviceId();
             Console.WriteLine("Current default: " + curDefault);
 
-            bool hasA = false, hasB = false;
-            foreach (AudioDeviceInfo d in devices)
+            bool anyActive = false;
+            if (cfg.Devices != null)
             {
-                if (string.Equals(d.Id, cfg.DeviceA.DeviceId, StringComparison.OrdinalIgnoreCase)) hasA = true;
-                if (string.Equals(d.Id, cfg.DeviceB.DeviceId, StringComparison.OrdinalIgnoreCase)) hasB = true;
+                foreach (DeviceSlot slot in cfg.Devices)
+                {
+                    foreach (AudioDeviceInfo d in devices)
+                    {
+                        if (string.Equals(d.Id, slot.DeviceId, StringComparison.OrdinalIgnoreCase))
+                        {
+                            anyActive = true;
+                            break;
+                        }
+                    }
+                }
             }
-            Console.WriteLine("DeviceA active=" + hasA + ", DeviceB active=" + hasB);
+
+            DeviceSlot nextSlot = ConfigManager.GetNextSlot(cfg, curDefault, devices);
+            Console.WriteLine("NextActiveSlot: " + (nextSlot != null ? nextSlot.Label : "<none>"));
 
             bool policyOk = CoreAudio.SetDefaultRenderDevice(curDefault);
             Console.WriteLine("IPolicyConfig SetDefaultEndpoint(current): " + policyOk);
 
             Console.WriteLine("=== Renderer Verification ===");
-            Size fullSz = IconRenderer.MeasureWidgetSize(cfg.DeviceB.Label, false, 1.0f, 48);
-            Size compSz = IconRenderer.MeasureWidgetSize(cfg.DeviceB.Label, true, 1.0f, 48);
-            using (Bitmap bFull = IconRenderer.RenderWidgetPill(fullSz.Width, fullSz.Height, DeviceIconKind.Headphones, cfg.DeviceB.Label, false, false, false, true, false, 1.0f, null))
-            using (Bitmap bComp = IconRenderer.RenderWidgetPill(compSz.Width, compSz.Height, DeviceIconKind.Speakers, cfg.DeviceA.Label, true, true, false, false, false, 1.0f, null))
-            using (Icon icHp = IconRenderer.CreateTrayIcon(DeviceIconKind.Headphones, true, false))
-            using (Icon icSp = IconRenderer.CreateTrayIcon(DeviceIconKind.Speakers, true, false))
+            Console.WriteLine("IconCatalogCount: " + IconRenderer.AllIconKinds.Length);
+            int iconSz = ConfigManager.ClampWidgetIconSize(cfg.WidgetIconSizePx);
+            Size fullSz = IconRenderer.MeasureWidgetSize(cfg.Devices[0].Label, false, 1.0f, 48, iconSz);
+            Size compSz = IconRenderer.MeasureWidgetSize(cfg.Devices[0].Label, true, 1.0f, 48, iconSz);
+            foreach (DeviceIconKind k in IconRenderer.AllIconKinds)
             {
-                Console.WriteLine(string.Format("WidgetFull: {0}x{1}, WidgetCompact: {2}x{3}",
-                    bFull.Width, bFull.Height, bComp.Width, bComp.Height));
-                Console.WriteLine(string.Format("TrayIcons: {0}x{1}, {2}x{3}",
-                    icHp.Width, icHp.Height, icSp.Width, icSp.Height));
+                using (Bitmap b = IconRenderer.RenderWidgetPill(compSz.Width, compSz.Height, k, IconRenderer.GetIconDefaultLabel(k), true, false, false, true, false, 1.0f, iconSz, null))
+                using (Icon ic = IconRenderer.CreateTrayIcon(k, true, false))
+                {
+                    if (b.Width != compSz.Width || ic.Width < 16) return 1;
+                }
             }
+            Console.WriteLine(string.Format("WidgetFull: {0}x{1}, WidgetCompact: {2}x{3}, AllIconsOK=True",
+                fullSz.Width, fullSz.Height, compSz.Width, compSz.Height));
 
             TaskbarPlacement probe = TaskbarLocator.ComputePlacement(cfg, fullSz);
             Console.WriteLine("ShellTrayProbe valid=" + probe.IsValid);
 
-            return (devices.Count > 0 && hasA && hasB && policyOk) ? 0 : 1;
+            return (devices.Count > 0 && anyActive && policyOk) ? 0 : 1;
         }
     }
 }

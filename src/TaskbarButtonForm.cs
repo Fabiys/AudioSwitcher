@@ -81,6 +81,7 @@ namespace AudioSwitcher
         public TaskbarButtonForm(AppConfig config)
         {
             _config = config;
+            ConfigManager.NormalizeDevices(_config);
 
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
@@ -185,7 +186,7 @@ namespace AudioSwitcher
                 BeginInvoke((Action)(() =>
                 {
                     _zSyncQueued = false;
-                    if (!IsDisposed && !Disposing && !_widget.IsDragging)
+                    if (!IsDisposed && !Disposing && _config.ShowWidget && !_widget.IsDragging)
                     {
                         _widget.EnsureZOrder();
                     }
@@ -259,7 +260,7 @@ namespace AudioSwitcher
             float scale = TaskbarLocator.GetScaleForHwnd(_widget.ParentTaskbarHwnd);
             string title = _activeLabel;
             string devName = string.IsNullOrEmpty(_activeDeviceName) ? "Активное устройство" : _activeDeviceName;
-            string sub = devName + "\nЛКМ: переключить   •   ПКМ: меню";
+            string sub = devName + "\nЛКМ: следующее   •   ПКМ: меню";
             _tooltip.ShowTooltip(title, sub, anchorScreen, dark, scale);
         }
 
@@ -272,20 +273,6 @@ namespace AudioSwitcher
                 {
                     CoreAudio.SetDefaultRenderDevice(devId);
                     RefreshAudioState();
-                },
-                SwapLabelsAndIcons,
-                () =>
-                {
-                    _config.CompactMode = !_config.CompactMode;
-                    ConfigManager.Save(_config);
-                    SyncAll(true);
-                },
-                () => ConfigManager.SetAutoStart(!ConfigManager.IsAutoStartEnabled()),
-                () =>
-                {
-                    _config.ShowTrayIcon = !_config.ShowTrayIcon;
-                    ConfigManager.Save(_config);
-                    SyncAll(true);
                 },
                 OpenSettings,
                 () =>
@@ -314,6 +301,7 @@ namespace AudioSwitcher
 
         public void RefreshAudioState()
         {
+            ConfigManager.NormalizeDevices(_config);
             _activeDeviceId = CoreAudio.GetDefaultRenderDeviceId();
             List<AudioDeviceInfo> devices = CoreAudio.GetActiveRenderDevices();
             _activeDeviceName = string.Empty;
@@ -326,23 +314,20 @@ namespace AudioSwitcher
                 }
             }
 
-            if (string.Equals(_activeDeviceId, _config.DeviceA.DeviceId, StringComparison.OrdinalIgnoreCase))
+            DeviceSlot matched = ConfigManager.FindSlotById(_config, _activeDeviceId);
+            if (matched != null)
             {
-                _activeKind = (DeviceIconKind)_config.DeviceA.IconKind;
-                _activeLabel = _config.DeviceA.Label;
+                _activeKind = ConfigManager.ClampIconKind(matched.IconKind);
+                _activeLabel = matched.Label;
                 _isFallbackDevice = false;
-                if (!string.IsNullOrEmpty(_activeDeviceName)) _config.DeviceA.DeviceName = _activeDeviceName;
-            }
-            else if (string.Equals(_activeDeviceId, _config.DeviceB.DeviceId, StringComparison.OrdinalIgnoreCase))
-            {
-                _activeKind = (DeviceIconKind)_config.DeviceB.IconKind;
-                _activeLabel = _config.DeviceB.Label;
-                _isFallbackDevice = false;
-                if (!string.IsNullOrEmpty(_activeDeviceName)) _config.DeviceB.DeviceName = _activeDeviceName;
+                if (!string.IsNullOrEmpty(_activeDeviceName)) matched.DeviceName = _activeDeviceName;
             }
             else
             {
-                _activeKind = (DeviceIconKind)_config.DeviceA.IconKind;
+                DeviceIconKind firstKind = (_config.Devices != null && _config.Devices.Count > 0)
+                    ? ConfigManager.ClampIconKind(_config.Devices[0].IconKind)
+                    : DeviceIconKind.Speakers;
+                _activeKind = firstKind;
                 _activeLabel = "Другое";
                 _isFallbackDevice = true;
             }
@@ -357,25 +342,34 @@ namespace AudioSwitcher
 
             bool dark = ThemeHelper.IsDarkTaskbar();
 
-            if (!_widget.IsDragging)
+            if (_config.ShowWidget)
             {
-                TaskbarPlacement initial = TaskbarLocator.ComputePlacement(_config, new Size(30, 30));
-                float scale = initial.IsValid ? initial.DpiScale : TaskbarLocator.GetScaleForHwnd(IntPtr.Zero);
-                int trayH = initial.IsValid ? initial.TrayScreenRect.Height : (int)Math.Round(48 * scale);
-                Size pillSz = IconRenderer.MeasureWidgetSize(_activeLabel, _config.CompactMode, scale, trayH);
-                TaskbarPlacement placement = TaskbarLocator.ComputePlacement(_config, pillSz);
+                if (!_widget.IsDragging)
+                {
+                    int iconSzPx = ConfigManager.ClampWidgetIconSize(_config.WidgetIconSizePx);
+                    TaskbarPlacement initial = TaskbarLocator.ComputePlacement(_config, new Size(30, 30));
+                    float scale = initial.IsValid ? initial.DpiScale : TaskbarLocator.GetScaleForHwnd(IntPtr.Zero);
+                    int trayH = initial.IsValid ? initial.TrayScreenRect.Height : (int)Math.Round(48 * scale);
+                    Size pillSz = IconRenderer.MeasureWidgetSize(_activeLabel, _config.CompactMode, scale, trayH, iconSzPx);
+                    TaskbarPlacement placement = TaskbarLocator.ComputePlacement(_config, pillSz);
 
-                _widget.UpdateVisual(
-                    placement,
-                    _activeKind,
-                    _activeLabel,
-                    _config.CompactMode,
-                    dark,
-                    _isFallbackDevice,
-                    !_config.AutoPosition);
+                    _widget.UpdateVisual(
+                        placement,
+                        _activeKind,
+                        _activeLabel,
+                        _config.CompactMode,
+                        dark,
+                        _isFallbackDevice,
+                        !_config.AutoPosition,
+                        iconSzPx);
+                }
+            }
+            else
+            {
+                _widget.HideWidget();
             }
 
-            bool showTray = _config.ShowTrayIcon || !_widget.IsAttachedAsChild;
+            bool showTray = _config.ShowTrayIcon || !_config.ShowWidget || !_widget.IsAttachedAsChild;
             if (showTray)
             {
                 _trayIcon.Visible = true;
@@ -404,31 +398,22 @@ namespace AudioSwitcher
         public void ToggleAudioDevice()
         {
             string currentId = CoreAudio.GetDefaultRenderDeviceId();
-            string targetId = string.Equals(currentId, _config.DeviceA.DeviceId, StringComparison.OrdinalIgnoreCase)
-                ? _config.DeviceB.DeviceId
-                : _config.DeviceA.DeviceId;
-
-            CoreAudio.SetDefaultRenderDevice(targetId);
+            List<AudioDeviceInfo> active = CoreAudio.GetActiveRenderDevices();
+            DeviceSlot nextSlot = ConfigManager.GetNextSlot(_config, currentId, active);
+            if (nextSlot != null && !string.IsNullOrEmpty(nextSlot.DeviceId))
+            {
+                CoreAudio.SetDefaultRenderDevice(nextSlot.DeviceId);
+            }
             RefreshAudioState();
         }
 
-        private void SwapLabelsAndIcons()
+        public void PreviewWidgetPlacement(bool showWidget, bool compact, bool autoPos, int offsetFromTrayPx, int widgetIconSizePx, bool showTrayIcon)
         {
-            string tmpLabel = _config.DeviceA.Label;
-            int tmpIcon = _config.DeviceA.IconKind;
-            _config.DeviceA.Label = _config.DeviceB.Label;
-            _config.DeviceA.IconKind = _config.DeviceB.IconKind;
-            _config.DeviceB.Label = tmpLabel;
-            _config.DeviceB.IconKind = tmpIcon;
-            ConfigManager.Save(_config);
-            RefreshAudioState();
-        }
-
-        public void PreviewWidgetPlacement(bool compact, bool autoPos, int offsetFromTrayPx, bool showTrayIcon)
-        {
+            _config.ShowWidget = showWidget;
             _config.CompactMode = compact;
             _config.AutoPosition = autoPos;
             _config.OffsetFromTrayPx = offsetFromTrayPx;
+            _config.WidgetIconSizePx = ConfigManager.ClampWidgetIconSize(widgetIconSizePx);
             _config.ShowTrayIcon = showTrayIcon;
             SyncAll(true);
         }

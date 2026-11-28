@@ -29,6 +29,7 @@ namespace AudioSwitcher
         private const uint SWP_NOACTIVATE = 0x0010;
         private const uint SWP_FRAMECHANGED = 0x0020;
         private const uint SWP_SHOWWINDOW = 0x0040;
+        private const uint SWP_HIDEWINDOW = 0x0080;
 
         private static readonly IntPtr HWND_TOP = IntPtr.Zero;
         private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
@@ -169,6 +170,10 @@ namespace AudioSwitcher
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool IsWindow(IntPtr hWnd);
 
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool IsWindowVisible(IntPtr hWnd);
+
         public event Action ToggleRequested;
         public event Action<Point> ContextMenuRequested;
         public event Action<Point> ManualMoved;
@@ -185,6 +190,7 @@ namespace AudioSwitcher
         private Point _dstPos;
         private Rectangle _lastScreenBounds;
         private float _dpiScale = 1.0f;
+        private int _iconSizePx = ConfigManager.DefaultWidgetIconSizePx;
 
         private DeviceIconKind _kind = DeviceIconKind.Headphones;
         private string _label = string.Empty;
@@ -290,15 +296,17 @@ namespace AudioSwitcher
             bool compact,
             bool darkTaskbar,
             bool isFallbackDevice,
-            bool allowDrag)
+            bool allowDrag,
+            int iconSizePx)
         {
             if (_disposed) return;
             EnsureCreatedAndAttached(placement);
             if (Handle == IntPtr.Zero) return;
 
+            int clampedIconPx = ConfigManager.ClampWidgetIconSize(iconSizePx);
             Size newSize = placement.IsValid
                 ? placement.ButtonScreenRect.Size
-                : IconRenderer.MeasureWidgetSize(label, compact, placement.DpiScale > 0 ? placement.DpiScale : 1.0f, 48);
+                : IconRenderer.MeasureWidgetSize(label, compact, placement.DpiScale > 0 ? placement.DpiScale : 1.0f, 48, clampedIconPx);
 
             Point newDst = _attachedAsChild
                 ? placement.ParentClientPos
@@ -316,6 +324,7 @@ namespace AudioSwitcher
                 _compact != compact ||
                 _darkTaskbar != darkTaskbar ||
                 _isFallbackDevice != isFallbackDevice ||
+                _iconSizePx != clampedIconPx ||
                 Math.Abs(_dpiScale - (placement.DpiScale > 0 ? placement.DpiScale : 1.0f)) > 0.01f;
 
             _width = newSize.Width;
@@ -323,6 +332,7 @@ namespace AudioSwitcher
             _dstPos = newDst;
             _lastScreenBounds = newScreenBounds;
             _dpiScale = placement.DpiScale > 0 ? placement.DpiScale : 1.0f;
+            _iconSizePx = clampedIconPx;
             _kind = kind;
             _label = label ?? string.Empty;
             _compact = compact;
@@ -330,7 +340,8 @@ namespace AudioSwitcher
             _isFallbackDevice = isFallbackDevice;
             _allowDrag = allowDrag;
 
-            if (sizeChanged || posChanged)
+            bool needShow = !IsWindowVisible(Handle);
+            if (sizeChanged || posChanged || needShow)
             {
                 SetWindowPos(
                     Handle,
@@ -342,7 +353,7 @@ namespace AudioSwitcher
                     SWP_NOACTIVATE | SWP_SHOWWINDOW);
             }
 
-            if (sizeChanged || posChanged || stateChanged || _cachedGdiBitmap == null)
+            if (sizeChanged || posChanged || stateChanged || needShow || _cachedGdiBitmap == null)
             {
                 RedrawSurface();
             }
@@ -352,9 +363,34 @@ namespace AudioSwitcher
             }
         }
 
-        public void EnsureZOrder()
+        public void HideWidget()
         {
             if (_disposed || Handle == IntPtr.Zero || !IsWindow(Handle)) return;
+
+            _hovered = false;
+            _pressed = false;
+            KillTimer(Handle, new IntPtr(HOVER_TIMER_ID));
+            if (HoverTooltipRequested != null)
+            {
+                HoverTooltipRequested(false, _lastScreenBounds);
+            }
+
+            if (IsWindowVisible(Handle))
+            {
+                SetWindowPos(
+                    Handle,
+                    HWND_TOP,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW);
+            }
+        }
+
+        public void EnsureZOrder()
+        {
+            if (_disposed || Handle == IntPtr.Zero || !IsWindow(Handle) || !IsWindowVisible(Handle)) return;
 
             if (_attachedAsChild)
             {
@@ -387,6 +423,7 @@ namespace AudioSwitcher
                     _darkTaskbar,
                     _isFallbackDevice,
                     _dpiScale,
+                    _iconSizePx,
                     null))
                 {
                     IntPtr screenDc = GetDC(IntPtr.Zero);
@@ -441,6 +478,7 @@ namespace AudioSwitcher
                     _darkTaskbar,
                     _isFallbackDevice,
                     _dpiScale,
+                    _iconSizePx,
                     Color.FromArgb(1, 1, 1));
                 InvalidateRect(Handle, IntPtr.Zero, false);
             }

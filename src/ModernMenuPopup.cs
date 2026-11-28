@@ -10,7 +10,6 @@ namespace AudioSwitcher
 {
     public class ModernMenuPopup : Form
     {
-        private const int WM_ACTIVATE = 0x0006;
         private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
         private const int DWMWA_BORDER_COLOR = 34;
         private const int DWMWCP_ROUND = 2;
@@ -28,10 +27,6 @@ namespace AudioSwitcher
             SectionHeader,
             DeviceItem,
             Divider,
-            ToggleCompact,
-            ToggleAutoStart,
-            ToggleTrayIcon,
-            SwapAction,
             FooterButtons
         }
 
@@ -39,7 +34,7 @@ namespace AudioSwitcher
         {
             public RowKind Kind;
             public Rectangle Bounds;
-            public Rectangle BoundsAlt; // Exit button in footer
+            public Rectangle BoundsAlt;
             public string Text;
             public string SubText;
             public string DeviceId;
@@ -51,10 +46,6 @@ namespace AudioSwitcher
         private readonly Func<AppConfig> _getConfig;
         private readonly Action _onToggle;
         private readonly Action<string> _onSelectDevice;
-        private readonly Action _onSwap;
-        private readonly Action _onToggleCompact;
-        private readonly Action _onToggleAutoStart;
-        private readonly Action _onToggleTrayIcon;
         private readonly Action _onOpenSettings;
         private readonly Action _onExit;
 
@@ -62,7 +53,7 @@ namespace AudioSwitcher
         private float _scale = 1.0f;
         private bool _dark = true;
         private int _hoverIdx = -1;
-        private int _hoverAlt = 0; // 0 = normal, 1 = Settings btn, 2 = Exit btn
+        private int _hoverAlt = 0;
         private bool _closing;
         private bool _dwmRounded;
 
@@ -70,20 +61,12 @@ namespace AudioSwitcher
             Func<AppConfig> getConfig,
             Action onToggle,
             Action<string> onSelectDevice,
-            Action onSwap,
-            Action onToggleCompact,
-            Action onToggleAutoStart,
-            Action onToggleTrayIcon,
             Action onOpenSettings,
             Action onExit)
         {
             _getConfig = getConfig;
             _onToggle = onToggle;
             _onSelectDevice = onSelectDevice;
-            _onSwap = onSwap;
-            _onToggleCompact = onToggleCompact;
-            _onToggleAutoStart = onToggleAutoStart;
-            _onToggleTrayIcon = onToggleTrayIcon;
             _onOpenSettings = onOpenSettings;
             _onExit = onExit;
 
@@ -117,8 +100,8 @@ namespace AudioSwitcher
             get
             {
                 CreateParams cp = base.CreateParams;
-                cp.ExStyle |= 0x00000080 | 0x00000008; // WS_EX_TOOLWINDOW | WS_EX_TOPMOST
-                cp.ClassStyle |= 0x00020000; // CS_DROPSHADOW
+                cp.ExStyle |= 0x00000080 | 0x00000008;
+                cp.ClassStyle |= 0x00020000;
                 return cp;
             }
         }
@@ -145,13 +128,12 @@ namespace AudioSwitcher
 
             _rows.Clear();
             AppConfig cfg = _getConfig();
+            ConfigManager.NormalizeDevices(cfg);
             List<AudioDeviceInfo> devices = CoreAudio.GetActiveRenderDevices();
             string curDefault = CoreAudio.GetDefaultRenderDeviceId();
 
-            bool isA = string.Equals(curDefault, cfg.DeviceA.DeviceId, StringComparison.OrdinalIgnoreCase);
-            bool isB = string.Equals(curDefault, cfg.DeviceB.DeviceId, StringComparison.OrdinalIgnoreCase);
-            DeviceSlot activeSlot = isB ? cfg.DeviceB : (isA ? cfg.DeviceA : null);
-            DeviceSlot targetSlot = isA ? cfg.DeviceB : cfg.DeviceA;
+            DeviceSlot activeSlot = ConfigManager.FindSlotById(cfg, curDefault);
+            DeviceSlot nextSlot = ConfigManager.GetNextSlot(cfg, curDefault, devices);
 
             string activeName = activeSlot != null ? activeSlot.Label : "Другое устройство";
             foreach (AudioDeviceInfo d in devices)
@@ -165,7 +147,12 @@ namespace AudioSwitcher
                 }
             }
 
-            int width = (int)Math.Round(384 * _scale);
+            string nextTitle = nextSlot != null ? ("Переключить на: " + nextSlot.Label) : "Переключить устройство";
+            DeviceIconKind nextKind = nextSlot != null
+                ? ConfigManager.ClampIconKind(nextSlot.IconKind)
+                : DeviceIconKind.Speakers;
+
+            int width = (int)Math.Round(392 * _scale);
             int pad = (int)Math.Round(10 * _scale);
             int innerW = width - pad * 2;
             int y = pad;
@@ -176,37 +163,38 @@ namespace AudioSwitcher
             {
                 Kind = RowKind.HeroSwitch,
                 Bounds = new Rectangle(pad, y, innerW, heroH),
-                Text = "Переключить на: " + targetSlot.Label,
+                Text = nextTitle,
                 SubText = "Сейчас: " + activeName,
-                IconKind = (DeviceIconKind)targetSlot.IconKind,
+                IconKind = nextKind,
                 HasCustomIcon = true
             });
             y += heroH + (int)Math.Round(8 * _scale);
 
             // 2. Section header
             int hdrH = (int)Math.Round(20 * _scale);
+            int cycleCount = cfg.Devices != null ? cfg.Devices.Count : 2;
             _rows.Add(new MenuRow
             {
                 Kind = RowKind.SectionHeader,
                 Bounds = new Rectangle(pad + (int)Math.Round(6 * _scale), y, innerW, hdrH),
-                Text = "УСТРОЙСТВА ВОСПРОИЗВЕДЕНИЯ"
+                Text = "УСТРОЙСТВА ВОСПРОИЗВЕДЕНИЯ  (ЦИКЛ: " + cycleCount + ")"
             });
             y += hdrH + (int)Math.Round(2 * _scale);
 
-            // 3. Devices
+            // 3. Active render devices
             int devRowH = (int)Math.Round(32 * _scale);
             foreach (AudioDeviceInfo dev in devices)
             {
-                bool matchesA = string.Equals(dev.Id, cfg.DeviceA.DeviceId, StringComparison.OrdinalIgnoreCase);
-                bool matchesB = string.Equals(dev.Id, cfg.DeviceB.DeviceId, StringComparison.OrdinalIgnoreCase);
-                bool hasCustom = matchesA || matchesB;
-                DeviceIconKind kind = matchesA
-                    ? (DeviceIconKind)cfg.DeviceA.IconKind
-                    : (matchesB ? (DeviceIconKind)cfg.DeviceB.IconKind : DeviceIconKind.Speakers);
+                int slotIdx = ConfigManager.FindSlotIndexById(cfg, dev.Id);
+                bool hasCustom = slotIdx >= 0;
+                DeviceSlot slot = hasCustom ? cfg.Devices[slotIdx] : null;
+                DeviceIconKind kind = hasCustom
+                    ? ConfigManager.ClampIconKind(slot.IconKind)
+                    : DeviceIconKind.Speakers;
 
-                string tagSuffix = matchesA
-                    ? ("  [" + cfg.DeviceA.Label + "]")
-                    : (matchesB ? ("  [" + cfg.DeviceB.Label + "]") : string.Empty);
+                string tagSuffix = hasCustom
+                    ? ("  [" + (slotIdx + 1) + ": " + slot.Label + "]")
+                    : string.Empty;
 
                 _rows.Add(new MenuRow
                 {
@@ -228,63 +216,19 @@ namespace AudioSwitcher
                 Kind = RowKind.Divider,
                 Bounds = new Rectangle(pad, y, innerW, 1)
             });
-            y += (int)Math.Round(6 * _scale);
-
-            // 4. Modern switches & swap action
-            int optH = (int)Math.Round(32 * _scale);
-            _rows.Add(new MenuRow
-            {
-                Kind = RowKind.ToggleCompact,
-                Bounds = new Rectangle(pad, y, innerW, optH),
-                Text = "Компактный виджет (только иконка)",
-                Checked = cfg.CompactMode
-            });
-            y += optH + (int)Math.Round(1 * _scale);
-
-            _rows.Add(new MenuRow
-            {
-                Kind = RowKind.ToggleTrayIcon,
-                Bounds = new Rectangle(pad, y, innerW, optH),
-                Text = "Значок в системном трее",
-                Checked = cfg.ShowTrayIcon
-            });
-            y += optH + (int)Math.Round(1 * _scale);
-
-            _rows.Add(new MenuRow
-            {
-                Kind = RowKind.ToggleAutoStart,
-                Bounds = new Rectangle(pad, y, innerW, optH),
-                Text = "Запускать вместе с Windows",
-                Checked = ConfigManager.IsAutoStartEnabled()
-            });
-            y += optH + (int)Math.Round(1 * _scale);
-
-            _rows.Add(new MenuRow
-            {
-                Kind = RowKind.SwapAction,
-                Bounds = new Rectangle(pad, y, innerW, optH),
-                Text = "Поменять местами (" + cfg.DeviceA.Label + " \u21C4 " + cfg.DeviceB.Label + ")"
-            });
-            y += optH + (int)Math.Round(6 * _scale);
-
-            _rows.Add(new MenuRow
-            {
-                Kind = RowKind.Divider,
-                Bounds = new Rectangle(pad, y, innerW, 1)
-            });
             y += (int)Math.Round(8 * _scale);
 
-            // 5. Footer buttons: Settings & Exit
+            // 4. Footer buttons: Settings & Exit
             int footH = (int)Math.Round(34 * _scale);
             int gap = (int)Math.Round(8 * _scale);
-            int exitW = (int)Math.Round(96 * _scale);
+            int exitW = (int)Math.Round(100 * _scale);
             int setW = innerW - exitW - gap;
             _rows.Add(new MenuRow
             {
                 Kind = RowKind.FooterButtons,
                 Bounds = new Rectangle(pad, y, setW, footH),
                 BoundsAlt = new Rectangle(pad + setW + gap, y, exitW, footH),
-                Text = "Настройки...",
+                Text = "Настройки",
                 SubText = "Выход"
             });
             y += footH + pad;
@@ -415,26 +359,6 @@ namespace AudioSwitcher
                         CloseSafely();
                         if (_onSelectDevice != null) _onSelectDevice(devId);
                         return;
-
-                    case RowKind.ToggleCompact:
-                        if (_onToggleCompact != null) _onToggleCompact();
-                        BuildLayout(_scale);
-                        return;
-
-                    case RowKind.ToggleTrayIcon:
-                        if (_onToggleTrayIcon != null) _onToggleTrayIcon();
-                        BuildLayout(_scale);
-                        return;
-
-                    case RowKind.ToggleAutoStart:
-                        if (_onToggleAutoStart != null) _onToggleAutoStart();
-                        BuildLayout(_scale);
-                        return;
-
-                    case RowKind.SwapAction:
-                        if (_onSwap != null) _onSwap();
-                        BuildLayout(_scale);
-                        return;
                 }
             }
         }
@@ -503,9 +427,7 @@ namespace AudioSwitcher
                                     r.Bounds.Y + (r.Bounds.Height - iconSz) / 2f,
                                     iconSz,
                                     iconSz);
-                                Color icAccent = r.IconKind == DeviceIconKind.Headphones
-                                    ? accent
-                                    : (_dark ? Color.FromArgb(96, 214, 108) : Color.FromArgb(16, 124, 16));
+                                Color icAccent = IconRenderer.GetAccentColor(r.IconKind, _dark, false);
                                 IconRenderer.DrawDeviceGlyph(g, r.IconKind, icBox, fgPrimary, icAccent, true);
 
                                 float tx = r.Bounds.X + 44f * _scale;
@@ -517,7 +439,6 @@ namespace AudioSwitcher
                                     g.DrawString(r.SubText, fSub, bMuted, new RectangleF(tx, r.Bounds.Y + 29f * _scale, tw, 17f * _scale), sf);
                                 }
 
-                                // Subtle switch glyph on right
                                 DrawSwapArrows(g, new PointF(r.Bounds.Right - 18f * _scale, r.Bounds.Y + r.Bounds.Height / 2f), 5.5f * _scale, fgMuted);
                                 break;
                             }
@@ -567,9 +488,7 @@ namespace AudioSwitcher
                                     iconSz);
                                 if (r.HasCustomIcon)
                                 {
-                                    Color icAc = r.IconKind == DeviceIconKind.Headphones
-                                        ? accent
-                                        : (_dark ? Color.FromArgb(96, 214, 108) : Color.FromArgb(16, 124, 16));
+                                    Color icAc = IconRenderer.GetAccentColor(r.IconKind, _dark, false);
                                     IconRenderer.DrawDeviceGlyph(g, r.IconKind, icBox, r.Checked ? fgPrimary : fgMuted, icAc, true);
                                 }
                                 else
@@ -586,38 +505,6 @@ namespace AudioSwitcher
                                     sf.Trimming = StringTrimming.EllipsisCharacter;
                                     g.DrawString(r.Text + r.SubText, rowFont, r.Checked ? bPrimary : bMuted,
                                         new RectangleF(tx, r.Bounds.Y, tw, r.Bounds.Height), sf);
-                                }
-                                break;
-                            }
-
-                        case RowKind.ToggleCompact:
-                        case RowKind.ToggleTrayIcon:
-                        case RowKind.ToggleAutoStart:
-                        case RowKind.SwapAction:
-                            {
-                                if (hovered)
-                                {
-                                    RectangleF bgRect = new RectangleF(r.Bounds.X, r.Bounds.Y, r.Bounds.Width, r.Bounds.Height);
-                                    using (GraphicsPath gp = IconRenderer.CreateRoundedRect(bgRect, radSmall))
-                                    using (Brush fb = new SolidBrush(rowHoverBg))
-                                    {
-                                        g.FillPath(fb, gp);
-                                    }
-                                }
-
-                                bool isToggle = r.Kind != RowKind.SwapAction;
-                                float tx = r.Bounds.X + 12f * _scale;
-                                float tw = r.Bounds.Width - (isToggle ? 58f * _scale : 20f * _scale);
-                                using (StringFormat sf = new StringFormat(StringFormatFlags.NoWrap))
-                                {
-                                    sf.LineAlignment = StringAlignment.Center;
-                                    sf.Trimming = StringTrimming.EllipsisCharacter;
-                                    g.DrawString(r.Text, fReg, bPrimary, new RectangleF(tx, r.Bounds.Y, tw, r.Bounds.Height), sf);
-                                }
-
-                                if (isToggle)
-                                {
-                                    DrawToggleSwitch(g, r.Bounds.Right - 42f * _scale, r.Bounds.Y + (r.Bounds.Height - 16f * _scale) / 2f, r.Checked, _scale, _dark, accent);
                                 }
                                 break;
                             }
@@ -656,46 +543,6 @@ namespace AudioSwitcher
                             }
                     }
                 }
-            }
-        }
-
-        private static void DrawToggleSwitch(Graphics g, float x, float y, bool on, float scale, bool dark, Color accent)
-        {
-            float w = 32f * scale;
-            float h = 16f * scale;
-            RectangleF track = new RectangleF(x, y, w, h);
-            using (GraphicsPath gp = IconRenderer.CreateRoundedRect(track, h / 2f))
-            {
-                if (on)
-                {
-                    using (Brush fb = new SolidBrush(accent))
-                    {
-                        g.FillPath(fb, gp);
-                    }
-                }
-                else
-                {
-                    Color offFill = dark ? Color.FromArgb(52, 52, 58) : Color.FromArgb(228, 230, 235);
-                    Color offBorder = dark ? Color.FromArgb(128, 130, 138) : Color.FromArgb(140, 142, 150);
-                    using (Brush fb = new SolidBrush(offFill))
-                    using (Pen bp = new Pen(offBorder, 1.2f * scale))
-                    {
-                        g.FillPath(fb, gp);
-                        g.DrawPath(bp, gp);
-                    }
-                }
-            }
-
-            float knobSz = 10f * scale;
-            float pad = 3f * scale;
-            float kx = on ? (x + w - pad - knobSz) : (x + pad);
-            float ky = y + (h - knobSz) / 2f;
-            Color knobColor = on
-                ? (dark ? Color.FromArgb(18, 22, 26) : Color.White)
-                : (dark ? Color.FromArgb(208, 210, 218) : Color.FromArgb(95, 98, 105));
-            using (Brush kb = new SolidBrush(knobColor))
-            {
-                g.FillEllipse(kb, kx, ky, knobSz, knobSz);
             }
         }
 

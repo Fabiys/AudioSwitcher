@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
+using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
@@ -21,27 +23,35 @@ namespace AudioSwitcher
         private readonly List<AudioDeviceInfo> _devices;
         private readonly bool _dark;
 
-        private FluentDropdown _cmbDevA;
-        private FluentDropdown _cmbIconA;
-        private FluentTextBox _txtLabelA;
+        private FluentScrollList _deviceListPanel;
+        private readonly List<DeviceSlotEditor> _slotEditors = new List<DeviceSlotEditor>();
+        private FluentButton _btnAddDevice;
+        private RoundedCard _setCard;
+        private FluentButton _btnTest;
+        private FluentButton _btnOk;
+        private FluentButton _btnCancel;
 
-        private FluentDropdown _cmbDevB;
-        private FluentDropdown _cmbIconB;
-        private FluentTextBox _txtLabelB;
-
+        private FluentSwitch _tglShowWidget;
         private FluentSwitch _tglCompact;
+        private FluentSlider _sldIconSize;
+        private Label _lblIconSizeTitle;
+        private Label _lblIconSizeVal;
         private FluentSwitch _tglAutoPos;
         private FluentSlider _sldOffset;
+        private Label _lblOffsetTitle;
         private Label _lblOffsetVal;
         private FluentSwitch _tglShowTray;
         private FluentSwitch _tglAutoStart;
         private FluentTextBox _txtHotkeyBox;
 
+        private bool _origShowWidget;
         private bool _origCompact;
+        private int _origIconSizePx;
         private bool _origAutoPos;
         private int _origOffsetPx;
         private bool _origShowTray;
         private bool _loading;
+        private bool _guardingToggles;
         private bool _savedOrApplied;
 
         private int _hotkeyMods;
@@ -60,6 +70,19 @@ namespace AudioSwitcher
         private Color _btnBgColor;
         private Color _btnHoverColor;
 
+        private class DeviceSlotEditor
+        {
+            public RoundedCard Card;
+            public Label TitleLabel;
+            public FluentButton BtnUp;
+            public FluentButton BtnDown;
+            public FluentButton BtnRemove;
+            public FluentDropdown DevDropdown;
+            public FluentIconPickerButton IconPicker;
+            public FluentTextBox LabelInput;
+            public DeviceIconKind LastAutoIcon;
+        }
+
         public SettingsForm(AppConfig cfg, TaskbarButtonForm ownerBtn)
         {
             _ownerBtn = ownerBtn;
@@ -76,6 +99,20 @@ namespace AudioSwitcher
             StartPosition = FormStartPosition.CenterScreen;
             Font = new Font("Segoe UI", 9.5f, FontStyle.Regular, GraphicsUnit.Point);
             DoubleBuffered = true;
+
+            try
+            {
+                using (Stream icoStream = Assembly.GetExecutingAssembly().GetManifestResourceStream("app.ico"))
+                {
+                    if (icoStream != null) Icon = new Icon(icoStream);
+                }
+            }
+            catch { }
+            if (Icon == null)
+            {
+                try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); }
+                catch { }
+            }
 
             if (_dark)
             {
@@ -133,9 +170,9 @@ namespace AudioSwitcher
 
         private void BuildUi()
         {
-            const int formW = 580;
+            const int formW = 588;
             const int padX = 20;
-            const int contentW = formW - padX * 2; // 540
+            const int contentW = formW - padX * 2; // 548
 
             int y = 14;
             HeaderBanner banner = new HeaderBanner(_dark, _accentColor, _textColor, _mutedTextColor)
@@ -146,35 +183,65 @@ namespace AudioSwitcher
             Controls.Add(banner);
             y += 50;
 
-            RoundedCard cardA = CreateDeviceCard("УСТРОЙСТВО 1", new Point(padX, y), contentW, out _cmbDevA, out _cmbIconA, out _txtLabelA);
-            Controls.Add(cardA);
-            y += cardA.Height + 8;
+            _deviceListPanel = new FluentScrollList(_dark, _bgColor, _cardBorderColor)
+            {
+                Location = new Point(padX, y),
+                Size = new Size(contentW, 208)
+            };
+            Controls.Add(_deviceListPanel);
+            y += _deviceListPanel.Height + 8;
 
-            FluentButton btnSwap = CreateFluentButton("Поменять устройства местами", new Point((formW - 246) / 2, y), new Size(246, 28), false, true);
-            btnSwap.Click += OnSwapClick;
-            Controls.Add(btnSwap);
-            y += 36;
+            _btnAddDevice = CreateFluentButton("Добавить устройство", new Point(padX, y), new Size(contentW, 30), false);
+            _btnAddDevice.Click += (s, e) => AddNewDeviceSlot();
+            Controls.Add(_btnAddDevice);
+            y += 40;
 
-            RoundedCard cardB = CreateDeviceCard("УСТРОЙСТВО 2", new Point(padX, y), contentW, out _cmbDevB, out _cmbIconB, out _txtLabelB);
-            Controls.Add(cardB);
-            y += cardB.Height + 12;
-
-            // Grouped Fluent settings card
+            const int rowH0 = 38;
             const int rowH1 = 38;
+            const int rowHSize = 42;
             const int rowH2 = 42;
             const int rowH3 = 38;
             const int rowH4 = 38;
             const int rowH5 = 42;
-            int setCardH = rowH1 + 1 + rowH2 + 1 + rowH3 + 1 + rowH4 + 1 + rowH5;
+            int setCardH = rowH0 + 1 + rowH1 + 1 + rowHSize + 1 + rowH2 + 1 + rowH3 + 1 + rowH4 + 1 + rowH5;
 
-            RoundedCard setCard = new RoundedCard(_cardBgColor, _cardBorderColor, 9f)
+            _setCard = new RoundedCard(_cardBgColor, _cardBorderColor, 9f)
             {
                 Location = new Point(padX, y),
                 Size = new Size(contentW, setCardH)
             };
+            RoundedCard setCard = _setCard;
 
             int sy = 0;
-            // Row 1: Compact mode
+            AddSettingText(setCard, "Виджет на панели задач", "Кнопка переключения слева от трея", 14, sy, 360, rowH0);
+            _tglShowWidget = new FluentSwitch(_dark, _accentColor)
+            {
+                Location = new Point(contentW - 14 - 38, sy + (rowH0 - 20) / 2),
+                Size = new Size(38, 20)
+            };
+            _tglShowWidget.CheckedChanged += (s, e) =>
+            {
+                if (_loading || _guardingToggles) return;
+                _guardingToggles = true;
+                try
+                {
+                    if (!_tglShowWidget.Checked && !_tglShowTray.Checked)
+                    {
+                        _tglShowTray.Checked = true;
+                    }
+                    UpdateWidgetControlsEnabled();
+                }
+                finally
+                {
+                    _guardingToggles = false;
+                }
+                PushLivePreview();
+            };
+            setCard.Controls.Add(_tglShowWidget);
+            sy += rowH0;
+            setCard.AddDivider(sy, 14, contentW - 28, _dividerColor);
+            sy += 1;
+
             AddSettingText(setCard, "Компактный виджет", "Только иконка на панели задач", 14, sy, 360, rowH1);
             _tglCompact = new FluentSwitch(_dark, _accentColor)
             {
@@ -187,8 +254,44 @@ namespace AudioSwitcher
             setCard.AddDivider(sy, 14, contentW - 28, _dividerColor);
             sy += 1;
 
-            // Row 2: Auto position + live Fluent slider + toggle
-            Label lblOffsetTitle = new Label
+            _lblIconSizeTitle = new Label
+            {
+                Text = "Размер иконки",
+                Location = new Point(14, sy + 11),
+                Size = new Size(124, 20),
+                Font = new Font("Segoe UI", 9.5f, FontStyle.Regular, GraphicsUnit.Point),
+                ForeColor = _textColor,
+                BackColor = Color.Transparent
+            };
+            _sldIconSize = new FluentSlider(_dark)
+            {
+                Location = new Point(140, sy + 8),
+                Size = new Size(284, 26),
+                Minimum = ConfigManager.MinWidgetIconSizePx,
+                Maximum = ConfigManager.MaxWidgetIconSizePx
+            };
+            _sldIconSize.ValueChanged += (s, e) =>
+            {
+                _lblIconSizeVal.Text = _sldIconSize.Value + " px";
+                PushLivePreview();
+            };
+
+            _lblIconSizeVal = new Label
+            {
+                Location = new Point(428, sy + 11),
+                Size = new Size(58, 20),
+                TextAlign = ContentAlignment.MiddleRight,
+                Font = new Font("Segoe UI", 9.0f, FontStyle.Bold, GraphicsUnit.Point),
+                ForeColor = _accentColor,
+                BackColor = Color.Transparent,
+                Text = "16 px"
+            };
+            setCard.Controls.AddRange(new Control[] { _lblIconSizeTitle, _sldIconSize, _lblIconSizeVal });
+            sy += rowHSize;
+            setCard.AddDivider(sy, 14, contentW - 28, _dividerColor);
+            sy += 1;
+
+            _lblOffsetTitle = new Label
             {
                 Text = "Отступ от трея",
                 Location = new Point(14, sy + 11),
@@ -200,7 +303,7 @@ namespace AudioSwitcher
             _sldOffset = new FluentSlider(_dark)
             {
                 Location = new Point(140, sy + 8),
-                Size = new Size(276, 26),
+                Size = new Size(284, 26),
                 Minimum = 0,
                 Maximum = 600
             };
@@ -212,7 +315,7 @@ namespace AudioSwitcher
 
             _lblOffsetVal = new Label
             {
-                Location = new Point(420, sy + 11),
+                Location = new Point(428, sy + 11),
                 Size = new Size(58, 20),
                 TextAlign = ContentAlignment.MiddleRight,
                 Font = new Font("Segoe UI", 9.0f, FontStyle.Bold, GraphicsUnit.Point),
@@ -228,29 +331,43 @@ namespace AudioSwitcher
             };
             _tglAutoPos.CheckedChanged += (s, e) =>
             {
-                _sldOffset.Enabled = _tglAutoPos.Checked;
-                _lblOffsetVal.ForeColor = _tglAutoPos.Checked ? _accentColor : _mutedTextColor;
+                UpdateWidgetControlsEnabled();
                 PushLivePreview();
             };
-            setCard.Controls.AddRange(new Control[] { lblOffsetTitle, _sldOffset, _lblOffsetVal, _tglAutoPos });
+            setCard.Controls.AddRange(new Control[] { _lblOffsetTitle, _sldOffset, _lblOffsetVal, _tglAutoPos });
             sy += rowH2;
             setCard.AddDivider(sy, 14, contentW - 28, _dividerColor);
             sy += 1;
 
-            // Row 3: Tray icon
             AddSettingText(setCard, "Значок в системном трее", "Дополнительная иконка рядом с часами", 14, sy, 420, rowH3);
             _tglShowTray = new FluentSwitch(_dark, _accentColor)
             {
                 Location = new Point(contentW - 14 - 38, sy + (rowH3 - 20) / 2),
                 Size = new Size(38, 20)
             };
-            _tglShowTray.CheckedChanged += (s, e) => PushLivePreview();
+            _tglShowTray.CheckedChanged += (s, e) =>
+            {
+                if (_loading || _guardingToggles) return;
+                _guardingToggles = true;
+                try
+                {
+                    if (!_tglShowTray.Checked && !_tglShowWidget.Checked)
+                    {
+                        _tglShowWidget.Checked = true;
+                        UpdateWidgetControlsEnabled();
+                    }
+                }
+                finally
+                {
+                    _guardingToggles = false;
+                }
+                PushLivePreview();
+            };
             setCard.Controls.Add(_tglShowTray);
             sy += rowH3;
             setCard.AddDivider(sy, 14, contentW - 28, _dividerColor);
             sy += 1;
 
-            // Row 4: AutoStart
             AddSettingText(setCard, "Запускать вместе с Windows", "Автоматический старт при входе в систему", 14, sy, 420, rowH4);
             _tglAutoStart = new FluentSwitch(_dark, _accentColor)
             {
@@ -262,7 +379,6 @@ namespace AudioSwitcher
             setCard.AddDivider(sy, 14, contentW - 28, _dividerColor);
             sy += 1;
 
-            // Row 5: Hotkey
             Label lblHot = new Label
             {
                 Text = "Горячая клавиша",
@@ -274,29 +390,28 @@ namespace AudioSwitcher
             _txtHotkeyBox = new FluentTextBox(_inputBgColor, _inputBorderColor, _accentColor, _textColor, true, true)
             {
                 Location = new Point(162, sy + 6),
-                Size = new Size(270, 29)
+                Size = new Size(278, 29)
             };
             _txtHotkeyBox.InnerTextBox.KeyDown += OnHotkeyKeyDown;
 
-            FluentButton btnClearHot = CreateFluentButton("Сброс", new Point(contentW - 14 - 86, sy + 6), new Size(86, 29), false, false);
+            FluentButton btnClearHot = CreateFluentButton("Сброс", new Point(contentW - 14 - 86, sy + 6), new Size(86, 29), false);
             btnClearHot.Click += (s, e) => { _hotkeyMods = 0; _hotkeyVk = 0; _txtHotkeyBox.TextValue = "Нет"; };
 
             setCard.Controls.AddRange(new Control[] { lblHot, _txtHotkeyBox, btnClearHot });
 
-            Controls.Add(setCard);
-            y += setCard.Height + 14;
+            Controls.Add(_setCard);
+            y += _setCard.Height + 14;
 
-            // Footer buttons
-            FluentButton btnTest = CreateFluentButton("Переключить сейчас", new Point(padX, y), new Size(184, 34), false, true);
-            btnTest.Click += (s, e) => { SaveToOwner(); _ownerBtn.ToggleAudioDevice(); };
+            _btnTest = CreateFluentButton("\u21C4  Следующее устройство", new Point(padX, y), new Size(198, 34), false);
+            _btnTest.Click += (s, e) => { SaveToOwner(); _ownerBtn.ToggleAudioDevice(); };
 
-            FluentButton btnCancel = CreateFluentButton("Отмена", new Point(padX + contentW - 98, y), new Size(98, 34), false, false);
-            btnCancel.Click += (s, e) => Close();
+            _btnCancel = CreateFluentButton("Отмена", new Point(padX + contentW - 98, y), new Size(98, 34), false);
+            _btnCancel.Click += (s, e) => Close();
 
-            FluentButton btnOk = CreateFluentButton("Сохранить", new Point(padX + contentW - 98 - 10 - 118, y), new Size(118, 34), true, false);
-            btnOk.Click += (s, e) => { SaveToOwner(); Close(); };
+            _btnOk = CreateFluentButton("Сохранить", new Point(padX + contentW - 98 - 10 - 118, y), new Size(118, 34), true);
+            _btnOk.Click += (s, e) => { SaveToOwner(); Close(); };
 
-            Controls.AddRange(new Control[] { btnTest, btnOk, btnCancel });
+            Controls.AddRange(new Control[] { _btnTest, _btnOk, _btnCancel });
 
             ClientSize = new Size(formW, y + 34 + 18);
         }
@@ -325,78 +440,280 @@ namespace AudioSwitcher
             host.Controls.Add(l2);
         }
 
-        private RoundedCard CreateDeviceCard(
-            string title,
-            Point loc,
-            int width,
-            out FluentDropdown cmbDevice,
-            out FluentDropdown cmbIcon,
-            out FluentTextBox txtLabel)
+        private DeviceSlotEditor CreateSlotEditor(DeviceSlot slot)
         {
-            const int cardH = 104;
+            const int cardH = 100;
             const int innerPad = 14;
-            int innerW = width - innerPad * 2;
+            int cardW = _deviceListPanel.CardWidth;
+            int innerW = cardW - innerPad * 2;
 
             RoundedCard card = new RoundedCard(_cardBgColor, _cardBorderColor, 9f)
             {
-                Location = loc,
-                Size = new Size(width, cardH)
+                Size = new Size(cardW, cardH)
             };
 
             Label lblTitle = new Label
             {
-                Text = title,
-                Location = new Point(innerPad, 9),
-                Size = new Size(innerW, 16),
+                Location = new Point(innerPad, 8),
+                Size = new Size(innerW - 96, 18),
                 Font = new Font("Segoe UI", 8.0f, FontStyle.Bold, GraphicsUnit.Point),
                 ForeColor = _mutedTextColor,
                 BackColor = Color.Transparent
             };
 
-            cmbDevice = new FluentDropdown(_dark, _inputBgColor, _inputHoverColor, _inputBorderColor, _accentColor, _textColor, false)
+            int btnY = 5;
+            FluentButton btnUp = CreateMiniCardButton("\u2191", new Point(cardW - innerPad - 82, btnY), false);
+            FluentButton btnDown = CreateMiniCardButton("\u2193", new Point(cardW - innerPad - 54, btnY), false);
+            FluentButton btnRem = CreateMiniCardButton("\u2715", new Point(cardW - innerPad - 26, btnY), true);
+
+            FluentDropdown cmbDev = new FluentDropdown(_dark, _inputBgColor, _inputHoverColor, _inputBorderColor, _accentColor, _textColor)
             {
                 Location = new Point(innerPad, 29),
-                Size = new Size(innerW, 30)
+                Size = new Size(innerW, 29)
             };
+            PopulateDeviceCombo(cmbDev, slot);
 
-            cmbIcon = new FluentDropdown(_dark, _inputBgColor, _inputHoverColor, _inputBorderColor, _accentColor, _textColor, true)
+            DeviceIconKind initKind = ConfigManager.ClampIconKind(slot.IconKind);
+            FluentIconPickerButton iconBtn = new FluentIconPickerButton(_dark, _inputBgColor, _inputHoverColor, _inputBorderColor, _accentColor, _textColor)
             {
-                Location = new Point(innerPad, 65),
-                Size = new Size(156, 29)
+                Location = new Point(innerPad, 64),
+                Size = new Size(162, 28),
+                SelectedIcon = initKind
             };
-            cmbIcon.Items.Add(new DropdownItem { Label = "Наушники", IconKind = DeviceIconKind.Headphones, Tag = 0 });
-            cmbIcon.Items.Add(new DropdownItem { Label = "Колонки", IconKind = DeviceIconKind.Speakers, Tag = 1 });
 
             Label lblCap = new Label
             {
                 Text = "Название:",
-                Location = new Point(innerPad + 166, 68),
-                Size = new Size(80, 22),
+                Location = new Point(innerPad + 170, 67),
+                Size = new Size(76, 22),
                 TextAlign = ContentAlignment.MiddleLeft,
                 ForeColor = _mutedTextColor,
                 BackColor = Color.Transparent
             };
 
-            int txtX = innerPad + 166 + 82;
+            int txtX = innerPad + 170 + 78;
             int txtW = (innerPad + innerW) - txtX;
-            txtLabel = new FluentTextBox(_inputBgColor, _inputBorderColor, _accentColor, _textColor, false, false)
+            FluentTextBox txtLbl = new FluentTextBox(_inputBgColor, _inputBorderColor, _accentColor, _textColor, false, false)
             {
-                Location = new Point(txtX, 65),
-                Size = new Size(txtW, 29)
+                Location = new Point(txtX, 64),
+                Size = new Size(txtW, 28),
+                TextValue = slot.Label
             };
 
-            card.Controls.AddRange(new Control[] { lblTitle, cmbDevice, cmbIcon, lblCap, txtLabel });
-            return card;
+            card.Controls.AddRange(new Control[] { lblTitle, btnUp, btnDown, btnRem, cmbDev, iconBtn, lblCap, txtLbl });
+
+            DeviceSlotEditor ed = new DeviceSlotEditor
+            {
+                Card = card,
+                TitleLabel = lblTitle,
+                BtnUp = btnUp,
+                BtnDown = btnDown,
+                BtnRemove = btnRem,
+                DevDropdown = cmbDev,
+                IconPicker = iconBtn,
+                LabelInput = txtLbl,
+                LastAutoIcon = initKind
+            };
+
+            iconBtn.SelectedIconChanged += (s, e) =>
+            {
+                DeviceIconKind nextK = iconBtn.SelectedIcon;
+                string curLbl = txtLbl.TextValue.Trim();
+                string prevDefault = IconRenderer.GetIconDefaultLabel(ed.LastAutoIcon);
+                if (string.IsNullOrEmpty(curLbl) ||
+                    string.Equals(curLbl, prevDefault, StringComparison.OrdinalIgnoreCase) ||
+                    curLbl.StartsWith("Устр.", StringComparison.OrdinalIgnoreCase))
+                {
+                    txtLbl.TextValue = IconRenderer.GetIconDefaultLabel(nextK);
+                }
+                ed.LastAutoIcon = nextK;
+            };
+
+            btnUp.Click += (s, e) => MoveSlot(ed, -1);
+            btnDown.Click += (s, e) => MoveSlot(ed, 1);
+            btnRem.Click += (s, e) => RemoveSlot(ed);
+
+            return ed;
         }
 
-        private FluentButton CreateFluentButton(string text, Point loc, Size size, bool accent, bool withSwapIcon)
+        private void RebuildDeviceListLayout(bool scrollToBottom)
+        {
+            List<Control> cards = new List<Control>();
+            int count = _slotEditors.Count;
+            for (int i = 0; i < count; i++)
+            {
+                DeviceSlotEditor ed = _slotEditors[i];
+                ed.TitleLabel.Text = "УСТРОЙСТВО #" + (i + 1) + "  В ЦИКЛЕ";
+                ed.BtnUp.Enabled = (i > 0);
+                ed.BtnDown.Enabled = (i < count - 1);
+                ed.BtnRemove.Enabled = (count > 2);
+                cards.Add(ed.Card);
+            }
+
+            // Expand window vertically so newly added cards appear immediately without scrolling
+            // unless screen height forces a scrollbar clamp.
+            int neededListH = count * 100 + Math.Max(0, count - 1) * 8;
+            Rectangle wa = IsHandleCreated
+                ? Screen.FromHandle(Handle).WorkingArea
+                : Screen.PrimaryScreen.WorkingArea;
+            int nonListH = 64 + 40 + _setCard.Height + 14 + 34 + 18 + 44;
+            int maxListH = Math.Max(208, wa.Height - nonListH - 20);
+            int targetListH = Math.Min(neededListH, maxListH);
+
+            SuspendLayout();
+            _deviceListPanel.Height = targetListH;
+
+            int y = _deviceListPanel.Bottom + 8;
+            _btnAddDevice.Top = y;
+            y += 40;
+            _setCard.Top = y;
+            y += _setCard.Height + 14;
+            _btnTest.Top = y;
+            _btnOk.Top = y;
+            _btnCancel.Top = y;
+
+            ClientSize = new Size(588, y + 34 + 18);
+
+            _deviceListPanel.SetCards(cards, scrollToBottom);
+            for (int i = 0; i < count; i++)
+            {
+                _slotEditors[i].Card.Width = _deviceListPanel.CardWidth;
+                ResizeEditorCardWidth(_slotEditors[i], _deviceListPanel.CardWidth);
+            }
+            ResumeLayout();
+
+            if (IsHandleCreated && Visible)
+            {
+                if (Bottom > wa.Bottom - 8)
+                {
+                    Top = Math.Max(wa.Top + 8, wa.Bottom - 8 - Height);
+                }
+            }
+        }
+
+        private static void ResizeEditorCardWidth(DeviceSlotEditor ed, int cardW)
+        {
+            const int innerPad = 14;
+            int innerW = cardW - innerPad * 2;
+            ed.TitleLabel.Width = innerW - 96;
+            ed.BtnUp.Left = cardW - innerPad - 82;
+            ed.BtnDown.Left = cardW - innerPad - 54;
+            ed.BtnRemove.Left = cardW - innerPad - 26;
+            ed.DevDropdown.Width = innerW;
+            int txtX = innerPad + 170 + 78;
+            ed.LabelInput.Width = Math.Max(60, (innerPad + innerW) - txtX);
+        }
+
+        private void MoveSlot(DeviceSlotEditor ed, int delta)
+        {
+            int idx = _slotEditors.IndexOf(ed);
+            int target = idx + delta;
+            if (idx < 0 || target < 0 || target >= _slotEditors.Count) return;
+
+            _slotEditors[idx] = _slotEditors[target];
+            _slotEditors[target] = ed;
+            RebuildDeviceListLayout(false);
+        }
+
+        private void RemoveSlot(DeviceSlotEditor ed)
+        {
+            if (_slotEditors.Count <= 2) return;
+            _slotEditors.Remove(ed);
+            RebuildDeviceListLayout(false);
+            ed.Card.Dispose();
+        }
+
+        private void AddNewDeviceSlot()
+        {
+            HashSet<string> usedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (DeviceSlotEditor ed in _slotEditors)
+            {
+                AudioDeviceInfo sel = ed.DevDropdown.SelectedTag as AudioDeviceInfo;
+                if (sel != null && !string.IsNullOrEmpty(sel.Id)) usedIds.Add(sel.Id);
+            }
+
+            AudioDeviceInfo candidate = null;
+            foreach (AudioDeviceInfo d in _devices)
+            {
+                if (!usedIds.Contains(d.Id))
+                {
+                    candidate = d;
+                    break;
+                }
+            }
+            if (candidate == null && _devices.Count > 0)
+            {
+                candidate = _devices[0];
+            }
+
+            DeviceIconKind guessedIcon = candidate != null
+                ? GuessIconForDeviceName(candidate.FriendlyName)
+                : DeviceIconKind.Tv;
+
+            DeviceSlot newSlot = new DeviceSlot
+            {
+                DeviceId = candidate != null ? candidate.Id : string.Empty,
+                DeviceName = candidate != null ? candidate.FriendlyName : string.Empty,
+                IconKind = (int)guessedIcon,
+                Label = IconRenderer.GetIconDefaultLabel(guessedIcon)
+            };
+
+            DeviceSlotEditor editor = CreateSlotEditor(newSlot);
+            _slotEditors.Add(editor);
+            RebuildDeviceListLayout(true);
+        }
+
+        private static DeviceIconKind GuessIconForDeviceName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return DeviceIconKind.Tv;
+            string low = name.ToLowerInvariant();
+            if (low.Contains("projector") || low.Contains("epson") || low.Contains("benq") || low.Contains("optoma") || low.Contains("проектор"))
+                return DeviceIconKind.Projector;
+            if (low.Contains("tv") || low.Contains("телевиз") || low.Contains("lg") || low.Contains("samsung") || low.Contains("sony") || low.Contains("tcl") || low.Contains("hisense"))
+                return DeviceIconKind.Tv;
+            if (low.Contains("vr") || low.Contains("oculus") || low.Contains("quest") || low.Contains("pico") || low.Contains("vive"))
+                return DeviceIconKind.VrHeadset;
+            if (low.Contains("nvidia") || low.Contains("amd") || low.Contains("hdmi") || low.Contains("display") || low.Contains("hfcw") || low.Contains("монитор"))
+                return DeviceIconKind.Monitor;
+            if (low.Contains("bluetooth") || low.Contains("airpods") || low.Contains("buds"))
+                return DeviceIconKind.Earbuds;
+            if (low.Contains("headset") || low.Contains("гарнитур"))
+                return DeviceIconKind.Headset;
+            if (low.Contains("mic") || low.Contains("микроф"))
+                return DeviceIconKind.Microphone;
+            if (low.Contains("headphone") || low.Contains("наушник"))
+                return DeviceIconKind.Headphones;
+            if (low.Contains("spdif") || low.Contains("optical") || low.Contains("digital"))
+                return DeviceIconKind.Optical;
+            if (low.Contains("dac") || low.Contains("fiio") || low.Contains("topping") || low.Contains("focusrite") || low.Contains("schiit") || low.Contains("amp"))
+                return DeviceIconKind.HiFiAmp;
+            if (low.Contains("voicemeeter") || low.Contains("vb-audio") || low.Contains("virtual") || low.Contains("mixer"))
+                return DeviceIconKind.Mixer;
+            if (low.Contains("soundbar") || low.Contains("bar"))
+                return DeviceIconKind.Soundbar;
+            return DeviceIconKind.Speakers;
+        }
+
+        private FluentButton CreateMiniCardButton(string text, Point loc, bool danger)
+        {
+            Color fill = _btnBgColor;
+            Color hover = danger ? (_dark ? Color.FromArgb(118, 42, 46) : Color.FromArgb(248, 214, 216)) : _btnHoverColor;
+            Color border = _inputBorderColor;
+            return new FluentButton(text, fill, hover, border, _textColor, 5f)
+            {
+                Location = loc,
+                Size = new Size(24, 20)
+            };
+        }
+
+        private FluentButton CreateFluentButton(string text, Point loc, Size size, bool accent)
         {
             Color fill = accent ? Color.FromArgb(0, 120, 212) : _btnBgColor;
             Color hover = accent ? Color.FromArgb(24, 134, 224) : _btnHoverColor;
             Color border = accent ? Color.FromArgb(40, 148, 232) : _inputBorderColor;
             Color fg = accent ? Color.White : _textColor;
 
-            return new FluentButton(text, fill, hover, border, fg, withSwapIcon)
+            return new FluentButton(text, fill, hover, border, fg, 7f)
             {
                 Location = loc,
                 Size = size
@@ -408,32 +725,37 @@ namespace AudioSwitcher
             _loading = true;
             try
             {
-                PopulateDeviceCombo(_cmbDevA, cfg.DeviceA);
-                PopulateDeviceCombo(_cmbDevB, cfg.DeviceB);
-
-                _cmbIconA.SelectedIndex = cfg.DeviceA.IconKind == 0 ? 0 : 1;
-                _cmbIconB.SelectedIndex = cfg.DeviceB.IconKind == 0 ? 0 : 1;
-                _txtLabelA.TextValue = cfg.DeviceA.Label;
-                _txtLabelB.TextValue = cfg.DeviceB.Label;
+                ConfigManager.NormalizeDevices(cfg);
+                _slotEditors.Clear();
+                foreach (DeviceSlot slot in cfg.Devices)
+                {
+                    _slotEditors.Add(CreateSlotEditor(slot));
+                }
+                RebuildDeviceListLayout(false);
 
                 int off = cfg.OffsetFromTrayPx;
                 if (off < 0) off = 0;
                 if (off > 600) off = 600;
+                int iconSz = ConfigManager.ClampWidgetIconSize(cfg.WidgetIconSizePx);
 
+                _origShowWidget = cfg.ShowWidget;
                 _origCompact = cfg.CompactMode;
+                _origIconSizePx = iconSz;
                 _origAutoPos = cfg.AutoPosition;
                 _origOffsetPx = off;
                 _origShowTray = cfg.ShowTrayIcon;
 
+                _tglShowWidget.Checked = cfg.ShowWidget;
                 _tglCompact.Checked = cfg.CompactMode;
+                _sldIconSize.Value = iconSz;
+                _lblIconSizeVal.Text = iconSz + " px";
                 _tglAutoPos.Checked = cfg.AutoPosition;
                 _sldOffset.Value = off;
-                _sldOffset.Enabled = cfg.AutoPosition;
                 _lblOffsetVal.Text = off + " px";
-                _lblOffsetVal.ForeColor = cfg.AutoPosition ? _accentColor : _mutedTextColor;
-                _tglShowTray.Checked = cfg.ShowTrayIcon;
+                _tglShowTray.Checked = cfg.ShowTrayIcon || !cfg.ShowWidget;
                 _tglAutoStart.Checked = ConfigManager.IsAutoStartEnabled();
                 _txtHotkeyBox.TextValue = FormatHotkey(_hotkeyMods, _hotkeyVk);
+                UpdateWidgetControlsEnabled();
             }
             finally
             {
@@ -441,13 +763,28 @@ namespace AudioSwitcher
             }
         }
 
+        private void UpdateWidgetControlsEnabled()
+        {
+            bool wOn = _tglShowWidget.Checked;
+            _tglCompact.Enabled = wOn;
+            _sldIconSize.Enabled = wOn;
+            _lblIconSizeTitle.ForeColor = wOn ? _textColor : _mutedTextColor;
+            _lblIconSizeVal.ForeColor = wOn ? _accentColor : _mutedTextColor;
+            _tglAutoPos.Enabled = wOn;
+            _sldOffset.Enabled = wOn && _tglAutoPos.Checked;
+            _lblOffsetTitle.ForeColor = wOn ? _textColor : _mutedTextColor;
+            _lblOffsetVal.ForeColor = (wOn && _tglAutoPos.Checked) ? _accentColor : _mutedTextColor;
+        }
+
         private void PushLivePreview()
         {
             if (_loading || _ownerBtn == null || _ownerBtn.IsDisposed) return;
             _ownerBtn.PreviewWidgetPlacement(
+                _tglShowWidget.Checked,
                 _tglCompact.Checked,
                 _tglAutoPos.Checked,
                 _sldOffset.Value,
+                _sldIconSize.Value,
                 _tglShowTray.Checked);
         }
 
@@ -455,7 +792,7 @@ namespace AudioSwitcher
         {
             if (!_savedOrApplied && _ownerBtn != null && !_ownerBtn.IsDisposed)
             {
-                _ownerBtn.PreviewWidgetPlacement(_origCompact, _origAutoPos, _origOffsetPx, _origShowTray);
+                _ownerBtn.PreviewWidgetPlacement(_origShowWidget, _origCompact, _origAutoPos, _origOffsetPx, _origIconSizePx, _origShowTray);
             }
             base.OnFormClosing(e);
         }
@@ -469,8 +806,7 @@ namespace AudioSwitcher
                 cmb.Items.Add(new DropdownItem
                 {
                     Label = _devices[i].FriendlyName,
-                    Tag = _devices[i],
-                    IconKind = DeviceIconKind.Speakers
+                    Tag = _devices[i]
                 });
                 if (string.Equals(_devices[i].Id, slot.DeviceId, StringComparison.OrdinalIgnoreCase))
                 {
@@ -484,35 +820,11 @@ namespace AudioSwitcher
                     Id = slot.DeviceId,
                     FriendlyName = (slot.DeviceName ?? slot.DeviceId) + " (отключено)"
                 };
-                cmb.Items.Add(new DropdownItem { Label = offline.FriendlyName, Tag = offline, IconKind = DeviceIconKind.Speakers });
+                cmb.Items.Add(new DropdownItem { Label = offline.FriendlyName, Tag = offline });
                 selected = cmb.Items.Count - 1;
             }
             if (selected >= 0) cmb.SelectedIndex = selected;
             else if (cmb.Items.Count > 0) cmb.SelectedIndex = 0;
-        }
-
-        private void OnSwapClick(object sender, EventArgs e)
-        {
-            int idxA = _cmbDevA.SelectedIndex;
-            int idxB = _cmbDevB.SelectedIndex;
-            if (idxA >= 0 && idxB >= 0)
-            {
-                AudioDeviceInfo dA = _cmbDevA.SelectedTag as AudioDeviceInfo;
-                AudioDeviceInfo dB = _cmbDevB.SelectedTag as AudioDeviceInfo;
-                if (dA != null && dB != null)
-                {
-                    _cmbDevA.SelectByDeviceId(dB.Id);
-                    _cmbDevB.SelectByDeviceId(dA.Id);
-                }
-            }
-
-            int icA = _cmbIconA.SelectedIndex;
-            _cmbIconA.SelectedIndex = _cmbIconB.SelectedIndex;
-            _cmbIconB.SelectedIndex = icA;
-
-            string lblA = _txtLabelA.TextValue;
-            _txtLabelA.TextValue = _txtLabelB.TextValue;
-            _txtLabelB.TextValue = lblA;
         }
 
         private void OnHotkeyKeyDown(object sender, KeyEventArgs e)
@@ -555,33 +867,41 @@ namespace AudioSwitcher
         private void SaveToOwner()
         {
             AppConfig cfg = ConfigManager.Load();
-            AudioDeviceInfo dA = _cmbDevA.SelectedTag as AudioDeviceInfo;
-            AudioDeviceInfo dB = _cmbDevB.SelectedTag as AudioDeviceInfo;
+            List<DeviceSlot> nextList = new List<DeviceSlot>();
 
-            if (dA != null)
+            for (int i = 0; i < _slotEditors.Count; i++)
             {
-                cfg.DeviceA.DeviceId = dA.Id;
-                cfg.DeviceA.DeviceName = dA.FriendlyName;
-            }
-            if (dB != null)
-            {
-                cfg.DeviceB.DeviceId = dB.Id;
-                cfg.DeviceB.DeviceName = dB.FriendlyName;
+                DeviceSlotEditor ed = _slotEditors[i];
+                AudioDeviceInfo info = ed.DevDropdown.SelectedTag as AudioDeviceInfo;
+                DeviceIconKind kind = ed.IconPicker.SelectedIcon;
+                string lbl = string.IsNullOrWhiteSpace(ed.LabelInput.TextValue)
+                    ? IconRenderer.GetIconDefaultLabel(kind)
+                    : ed.LabelInput.TextValue.Trim();
+
+                nextList.Add(new DeviceSlot
+                {
+                    DeviceId = info != null ? info.Id : string.Empty,
+                    DeviceName = info != null ? info.FriendlyName : string.Empty,
+                    IconKind = (int)kind,
+                    Label = lbl
+                });
             }
 
-            cfg.DeviceA.IconKind = _cmbIconA.SelectedIndex == 0 ? 0 : 1;
-            cfg.DeviceB.IconKind = _cmbIconB.SelectedIndex == 0 ? 0 : 1;
-            cfg.DeviceA.Label = string.IsNullOrWhiteSpace(_txtLabelA.TextValue) ? "Устр. 1" : _txtLabelA.TextValue.Trim();
-            cfg.DeviceB.Label = string.IsNullOrWhiteSpace(_txtLabelB.TextValue) ? "Устр. 2" : _txtLabelB.TextValue.Trim();
-
+            cfg.Devices = nextList;
+            cfg.ShowWidget = _tglShowWidget.Checked;
             cfg.CompactMode = _tglCompact.Checked;
+            cfg.WidgetIconSizePx = _sldIconSize.Value;
             cfg.AutoPosition = _tglAutoPos.Checked;
             cfg.OffsetFromTrayPx = _sldOffset.Value;
-            cfg.ShowTrayIcon = _tglShowTray.Checked;
+            cfg.ShowTrayIcon = _tglShowTray.Checked || !cfg.ShowWidget;
             cfg.HotkeyModifiers = _hotkeyMods;
             cfg.HotkeyKey = _hotkeyVk;
 
+            ConfigManager.NormalizeDevices(cfg);
+
+            _origShowWidget = cfg.ShowWidget;
             _origCompact = cfg.CompactMode;
+            _origIconSizePx = cfg.WidgetIconSizePx;
             _origAutoPos = cfg.AutoPosition;
             _origOffsetPx = cfg.OffsetFromTrayPx;
             _origShowTray = cfg.ShowTrayIcon;
@@ -592,12 +912,115 @@ namespace AudioSwitcher
         }
     }
 
+    internal class FluentScrollList : Panel
+    {
+        private readonly bool _dark;
+        private readonly Color _bg;
+        private readonly Color _thumbCol;
+        private readonly List<Control> _cards = new List<Control>();
+        private int _scrollY;
+        private int _totalH;
+
+        public bool HasOverflow { get { return _totalH > Height; } }
+        public int CardWidth { get { return HasOverflow ? (Width - 10) : Width; } }
+
+        public FluentScrollList(bool dark, Color bg, Color thumbCol)
+        {
+            _dark = dark;
+            _bg = bg;
+            _thumbCol = thumbCol;
+            BackColor = bg;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+
+        public void SetCards(List<Control> cards, bool scrollToBottom)
+        {
+            SuspendLayout();
+            Controls.Clear();
+            _cards.Clear();
+            _cards.AddRange(cards);
+
+            const int gap = 8;
+            _totalH = 0;
+            for (int i = 0; i < _cards.Count; i++)
+            {
+                _totalH += _cards[i].Height;
+                if (i < _cards.Count - 1) _totalH += gap;
+            }
+
+            int maxScroll = Math.Max(0, _totalH - Height);
+            if (scrollToBottom) _scrollY = maxScroll;
+            else if (_scrollY > maxScroll) _scrollY = maxScroll;
+            if (_scrollY < 0) _scrollY = 0;
+
+            foreach (Control c in _cards)
+            {
+                Controls.Add(c);
+            }
+            PositionCards();
+            ResumeLayout();
+            Invalidate();
+        }
+
+        private void PositionCards()
+        {
+            const int gap = 8;
+            int y = -_scrollY;
+            int w = CardWidth;
+            for (int i = 0; i < _cards.Count; i++)
+            {
+                _cards[i].Location = new Point(0, y);
+                _cards[i].Width = w;
+                y += _cards[i].Height + gap;
+            }
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            int maxScroll = Math.Max(0, _totalH - Height);
+            if (maxScroll <= 0) return;
+
+            int delta = e.Delta > 0 ? -36 : 36;
+            int next = Math.Max(0, Math.Min(maxScroll, _scrollY + delta));
+            if (next != _scrollY)
+            {
+                _scrollY = next;
+                PositionCards();
+                Invalidate();
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            if (_totalH <= Height) return;
+
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+
+            float ratioH = Height / (float)_totalH;
+            float thumbH = Math.Max(28f, Height * ratioH);
+            int maxScroll = Math.Max(1, _totalH - Height);
+            float trackAvail = Math.Max(1f, Height - thumbH - 4f);
+            float thumbY = 2f + (_scrollY / (float)maxScroll) * trackAvail;
+            float thumbX = Width - 5f;
+
+            using (GraphicsPath gp = IconRenderer.CreateRoundedRect(new RectangleF(thumbX, thumbY, 4f, thumbH), 2f))
+            using (Brush b = new SolidBrush(_dark ? Color.FromArgb(110, 114, 124) : Color.FromArgb(168, 172, 182)))
+            {
+                g.FillPath(b, gp);
+            }
+        }
+    }
+
     internal class HeaderBanner : Control
     {
         private readonly bool _dark;
         private readonly Color _accent;
         private readonly Color _fg;
         private readonly Color _muted;
+        private readonly Image _logoImage;
 
         public HeaderBanner(bool dark, Color accent, Color fg, Color muted)
         {
@@ -607,26 +1030,55 @@ namespace AudioSwitcher
             _muted = muted;
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true);
             BackColor = Color.Transparent;
+            try
+            {
+                Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("app_icon.png");
+                if (s != null)
+                {
+                    using (s)
+                    {
+                        _logoImage = Image.FromStream(s);
+                    }
+                }
+            }
+            catch { }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && _logoImage != null)
+            {
+                _logoImage.Dispose();
+            }
+            base.Dispose(disposing);
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
 
-            Color badgeBg = _dark ? Color.FromArgb(44, 52, 64) : Color.FromArgb(228, 240, 252);
-            Color badgeBorder = _dark ? Color.FromArgb(68, 86, 108) : Color.FromArgb(180, 212, 244);
-            RectangleF badgeRect = new RectangleF(1f, 4f, 36f, 36f);
-            using (GraphicsPath gp = IconRenderer.CreateRoundedRect(badgeRect, 8f))
-            using (Brush bg = new SolidBrush(badgeBg))
-            using (Pen bp = new Pen(badgeBorder, 1f))
+            if (_logoImage != null)
             {
-                g.FillPath(bg, gp);
-                g.DrawPath(bp, gp);
+                g.DrawImage(_logoImage, new RectangleF(0f, 2f, 40f, 40f));
             }
+            else
+            {
+                Color badgeBg = _dark ? Color.FromArgb(44, 52, 64) : Color.FromArgb(228, 240, 252);
+                Color badgeBorder = _dark ? Color.FromArgb(68, 86, 108) : Color.FromArgb(180, 212, 244);
+                RectangleF badgeRect = new RectangleF(1f, 4f, 36f, 36f);
+                using (GraphicsPath gp = IconRenderer.CreateRoundedRect(badgeRect, 8f))
+                using (Brush bg = new SolidBrush(badgeBg))
+                using (Pen bp = new Pen(badgeBorder, 1f))
+                {
+                    g.FillPath(bg, gp);
+                    g.DrawPath(bp, gp);
+                }
 
-            IconRenderer.DrawDeviceGlyph(g, DeviceIconKind.Headphones, new RectangleF(9f, 12f, 20f, 20f), _fg, _accent, true);
+                IconRenderer.DrawDeviceGlyph(g, DeviceIconKind.Headphones, new RectangleF(9f, 12f, 20f, 20f), _fg, _accent, true);
+            }
 
             using (Font fTitle = new Font("Segoe UI", 15f, FontStyle.Bold, GraphicsUnit.Pixel))
             using (Font fSub = new Font("Segoe UI", 12f, FontStyle.Regular, GraphicsUnit.Pixel))
@@ -634,7 +1086,7 @@ namespace AudioSwitcher
             using (Brush bMuted = new SolidBrush(_muted))
             {
                 g.DrawString("Переключатель звука", fTitle, bFg, 48f, 3f);
-                g.DrawString("Выберите два аудиовыхода для переключения в один клик", fSub, bMuted, 48f, 24f);
+                g.DrawString("Цикл из 2 и более устройств: 1-й клик, 2-й клик, 3-й клик...", fSub, bMuted, 48f, 24f);
             }
         }
     }
@@ -775,26 +1227,33 @@ namespace AudioSwitcher
         private readonly Color _hoverFill;
         private readonly Color _border;
         private readonly Color _fg;
-        private readonly bool _withSwapGlyph;
+        private readonly float _radius;
         private bool _hovered;
         private bool _pressed;
 
-        public FluentButton(string text, Color fill, Color hoverFill, Color border, Color fg, bool withSwapGlyph)
+        public FluentButton(string text, Color fill, Color hoverFill, Color border, Color fg, float radius)
         {
             Text = text;
             _fill = fill;
             _hoverFill = hoverFill;
             _border = border;
             _fg = fg;
-            _withSwapGlyph = withSwapGlyph;
+            _radius = radius;
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
             BackColor = Color.Transparent;
             Cursor = Cursors.Hand;
         }
 
+        protected override void OnEnabledChanged(EventArgs e)
+        {
+            base.OnEnabledChanged(e);
+            Cursor = Enabled ? Cursors.Hand : Cursors.Default;
+            Invalidate();
+        }
+
         protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); _hovered = true; Invalidate(); }
         protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); _hovered = false; _pressed = false; Invalidate(); }
-        protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); if (e.Button == MouseButtons.Left) { _pressed = true; Invalidate(); } }
+        protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); if (Enabled && e.Button == MouseButtons.Left) { _pressed = true; Invalidate(); } }
         protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); if (_pressed) { _pressed = false; Invalidate(); } }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -803,31 +1262,27 @@ namespace AudioSwitcher
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
 
-            Color bg = _pressed ? ControlPaint.Dark(_hoverFill, 0.04f) : (_hovered ? _hoverFill : _fill);
+            Color bg = !Enabled ? Color.FromArgb(120, _fill.R, _fill.G, _fill.B)
+                : (_pressed ? ControlPaint.Dark(_hoverFill, 0.04f) : (_hovered ? _hoverFill : _fill));
+            Color fg = Enabled ? _fg : Color.FromArgb(100, _fg.R, _fg.G, _fg.B);
+            Color bd = Enabled ? _border : Color.FromArgb(90, _border.R, _border.G, _border.B);
+
             RectangleF rect = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
-            using (GraphicsPath gp = IconRenderer.CreateRoundedRect(rect, 7f))
+            using (GraphicsPath gp = IconRenderer.CreateRoundedRect(rect, _radius))
             using (Brush fb = new SolidBrush(bg))
-            using (Pen bp = new Pen(_border, 1f))
+            using (Pen bp = new Pen(bd, 1f))
             {
                 g.FillPath(fb, gp);
                 g.DrawPath(bp, gp);
             }
 
-            using (Font font = new Font("Segoe UI", 12.8f, FontStyle.Regular, GraphicsUnit.Pixel))
-            using (Brush tb = new SolidBrush(_fg))
+            using (Font font = new Font("Segoe UI", 12.6f, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (Brush tb = new SolidBrush(fg))
             using (StringFormat sf = new StringFormat())
             {
                 sf.Alignment = StringAlignment.Center;
                 sf.LineAlignment = StringAlignment.Center;
-                if (_withSwapGlyph)
-                {
-                    string display = "\u21C4  " + Text;
-                    g.DrawString(display, font, tb, new RectangleF(4f, 0f, Width - 8f, Height), sf);
-                }
-                else
-                {
-                    g.DrawString(Text, font, tb, new RectangleF(4f, 0f, Width - 8f, Height), sf);
-                }
+                g.DrawString(Text, font, tb, new RectangleF(2f, 0f, Width - 4f, Height), sf);
             }
         }
     }
@@ -864,9 +1319,17 @@ namespace AudioSwitcher
             Cursor = Cursors.Hand;
         }
 
-        protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); _hovered = true; Invalidate(); }
+        protected override void OnEnabledChanged(EventArgs e)
+        {
+            base.OnEnabledChanged(e);
+            Cursor = Enabled ? Cursors.Hand : Cursors.Default;
+            if (!Enabled) _hovered = false;
+            Invalidate();
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); if (Enabled) { _hovered = true; Invalidate(); } }
         protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); _hovered = false; Invalidate(); }
-        protected override void OnClick(EventArgs e) { base.OnClick(e); Checked = !_checked; }
+        protected override void OnClick(EventArgs e) { base.OnClick(e); if (Enabled) Checked = !_checked; }
 
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -880,7 +1343,9 @@ namespace AudioSwitcher
             {
                 if (_checked)
                 {
-                    Color fill = _hovered ? ControlPaint.Light(_accent, 0.1f) : _accent;
+                    Color fill = Enabled
+                        ? (_hovered ? ControlPaint.Light(_accent, 0.1f) : _accent)
+                        : (_dark ? Color.FromArgb(62, 86, 98) : Color.FromArgb(165, 200, 224));
                     using (Brush fb = new SolidBrush(fill))
                     {
                         g.FillPath(fb, gp);
@@ -888,10 +1353,14 @@ namespace AudioSwitcher
                 }
                 else
                 {
-                    Color offFill = _dark
-                        ? (_hovered ? Color.FromArgb(66, 66, 74) : Color.FromArgb(54, 54, 60))
-                        : (_hovered ? Color.FromArgb(220, 222, 228) : Color.FromArgb(232, 234, 238));
-                    Color offBorder = _dark ? Color.FromArgb(132, 134, 144) : Color.FromArgb(136, 138, 148);
+                    Color offFill = Enabled
+                        ? (_dark
+                            ? (_hovered ? Color.FromArgb(66, 66, 74) : Color.FromArgb(54, 54, 60))
+                            : (_hovered ? Color.FromArgb(220, 222, 228) : Color.FromArgb(232, 234, 238)))
+                        : (_dark ? Color.FromArgb(44, 44, 48) : Color.FromArgb(238, 240, 244));
+                    Color offBorder = Enabled
+                        ? (_dark ? Color.FromArgb(132, 134, 144) : Color.FromArgb(136, 138, 148))
+                        : (_dark ? Color.FromArgb(74, 76, 82) : Color.FromArgb(196, 198, 204));
                     using (Brush fb = new SolidBrush(offFill))
                     using (Pen bp = new Pen(offBorder, 1.2f))
                     {
@@ -905,9 +1374,11 @@ namespace AudioSwitcher
             float pad = 3f;
             float kx = _checked ? (1f + w - pad - knob) : (1f + pad);
             float ky = 1f + (h - knob) / 2f;
-            Color knobColor = _checked
-                ? (_dark ? Color.FromArgb(18, 22, 26) : Color.White)
-                : (_dark ? Color.FromArgb(212, 214, 222) : Color.FromArgb(95, 98, 106));
+            Color knobColor = Enabled
+                ? (_checked
+                    ? (_dark ? Color.FromArgb(18, 22, 26) : Color.White)
+                    : (_dark ? Color.FromArgb(212, 214, 222) : Color.FromArgb(95, 98, 106)))
+                : (_dark ? Color.FromArgb(130, 132, 138) : Color.FromArgb(175, 178, 184));
             using (Brush kb = new SolidBrush(knobColor))
             {
                 g.FillEllipse(kb, kx, ky, knob, knob);
@@ -915,10 +1386,339 @@ namespace AudioSwitcher
         }
     }
 
+    internal class FluentIconPickerButton : Control
+    {
+        private readonly bool _dark;
+        private readonly Color _bg;
+        private readonly Color _hoverBg;
+        private readonly Color _border;
+        private readonly Color _accent;
+        private readonly Color _fg;
+        private DeviceIconKind _selectedIcon = DeviceIconKind.Headphones;
+        private bool _hovered;
+        private bool _open;
+        private FluentIconGridPopup _popup;
+
+        public event EventHandler SelectedIconChanged;
+
+        public DeviceIconKind SelectedIcon
+        {
+            get { return _selectedIcon; }
+            set
+            {
+                if (_selectedIcon != value)
+                {
+                    _selectedIcon = value;
+                    Invalidate();
+                    if (SelectedIconChanged != null) SelectedIconChanged(this, EventArgs.Empty);
+                }
+            }
+        }
+
+        public FluentIconPickerButton(bool dark, Color bg, Color hoverBg, Color border, Color accent, Color fg)
+        {
+            _dark = dark;
+            _bg = bg;
+            _hoverBg = hoverBg;
+            _border = border;
+            _accent = accent;
+            _fg = fg;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+            Cursor = Cursors.Hand;
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); _hovered = true; Invalidate(); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); _hovered = false; Invalidate(); }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            if (_popup != null && !_popup.IsDisposed)
+            {
+                _popup.Close();
+                return;
+            }
+            _open = true;
+            Invalidate();
+            _popup = new FluentIconGridPopup(_dark, _accent, _fg, _selectedIcon, chosen =>
+            {
+                SelectedIcon = chosen;
+            });
+            _popup.FormClosed += (s, args) =>
+            {
+                _open = false;
+                _popup = null;
+                Invalidate();
+            };
+            Point screenLoc = PointToScreen(new Point(0, Height + 3));
+            _popup.ShowAt(screenLoc);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+
+            RectangleF rect = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+            using (GraphicsPath gp = IconRenderer.CreateRoundedRect(rect, 6f))
+            using (Brush fb = new SolidBrush(_hovered || _open ? _hoverBg : _bg))
+            using (Pen bp = new Pen(_open ? _accent : _border, _open ? 1.4f : 1f))
+            {
+                g.FillPath(fb, gp);
+                g.DrawPath(bp, gp);
+            }
+
+            Color icAc = IconRenderer.GetAccentColor(_selectedIcon, _dark, false);
+            IconRenderer.DrawDeviceGlyph(g, _selectedIcon, new RectangleF(10f, (Height - 16f) / 2f, 16f, 16f), _fg, icAc, true);
+
+            string name = IconRenderer.GetIconDisplayName(_selectedIcon);
+            using (Font f = new Font("Segoe UI", 12.6f, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (Brush tb = new SolidBrush(_fg))
+            using (StringFormat sf = new StringFormat(StringFormatFlags.NoWrap))
+            {
+                sf.LineAlignment = StringAlignment.Center;
+                sf.Trimming = StringTrimming.EllipsisCharacter;
+                g.DrawString(name, f, tb, new RectangleF(32f, 0f, Math.Max(10f, Width - 54f), Height), sf);
+            }
+
+            float cx = Width - 15f;
+            float cy = Height / 2f - 1.5f;
+            using (Pen cp = new Pen(_dark ? Color.FromArgb(192, 194, 202) : Color.FromArgb(96, 98, 106), 1.5f))
+            {
+                cp.StartCap = LineCap.Round;
+                cp.EndCap = LineCap.Round;
+                cp.LineJoin = LineJoin.Round;
+                g.DrawLines(cp, new PointF[]
+                {
+                    new PointF(cx - 4f, cy),
+                    new PointF(cx, cy + 4f),
+                    new PointF(cx + 4f, cy)
+                });
+            }
+        }
+    }
+
+    internal class FluentIconGridPopup : Form
+    {
+        private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+        private const int DWMWA_BORDER_COLOR = 34;
+
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+        private readonly bool _dark;
+        private readonly Color _accent;
+        private readonly Color _fg;
+        private readonly DeviceIconKind _selected;
+        private readonly Action<DeviceIconKind> _onPick;
+        private int _hoverIdx = -1;
+        private bool _closing;
+        private bool _dwmRounded;
+
+        private const int Cols = 6;
+        private const int CellW = 90;
+        private const int CellH = 62;
+        private const int Gap = 5;
+        private const int Pad = 10;
+
+        public FluentIconGridPopup(
+            bool dark,
+            Color accent,
+            Color fg,
+            DeviceIconKind selected,
+            Action<DeviceIconKind> onPick)
+        {
+            _dark = dark;
+            _accent = accent;
+            _fg = fg;
+            _selected = selected;
+            _onPick = onPick;
+
+            AutoScaleMode = AutoScaleMode.None;
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            TopMost = true;
+            StartPosition = FormStartPosition.Manual;
+            DoubleBuffered = true;
+            BackColor = dark ? Color.FromArgb(40, 40, 44) : Color.White;
+
+            int rows = Math.Max(1, (IconRenderer.AllIconKinds.Length + Cols - 1) / Cols);
+            int w = Pad * 2 + Cols * CellW + (Cols - 1) * Gap;
+            int h = Pad * 2 + 24 + rows * CellH + (rows - 1) * Gap;
+            ClientSize = new Size(w, h);
+
+            Deactivate += (s, e) => CloseSafely();
+            KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) CloseSafely(); };
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.ExStyle |= 0x00000080 | 0x00000008;
+                cp.ClassStyle |= 0x00020000;
+                return cp;
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            try
+            {
+                int c = 2;
+                _dwmRounded = (DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref c, sizeof(int)) == 0);
+                int bc = _dark ? 0x00484542 : 0x00D8D4D0;
+                DwmSetWindowAttribute(Handle, DWMWA_BORDER_COLOR, ref bc, sizeof(int));
+            }
+            catch { }
+        }
+
+        public void ShowAt(Point loc)
+        {
+            Rectangle wa = Screen.FromPoint(loc).WorkingArea;
+            int x = loc.X;
+            int y = loc.Y;
+            if (x + Width > wa.Right - 8) x = wa.Right - 8 - Width;
+            if (x < wa.Left + 8) x = wa.Left + 8;
+            if (y + Height > wa.Bottom - 8) y = loc.Y - 32 - Height;
+            if (y < wa.Top + 8) y = wa.Top + 8;
+
+            Location = new Point(x, y);
+            Show();
+            Activate();
+        }
+
+        private void CloseSafely()
+        {
+            if (_closing || IsDisposed) return;
+            _closing = true;
+            try { Hide(); Close(); } catch { }
+        }
+
+        private Rectangle GetCellRect(int index)
+        {
+            int col = index % Cols;
+            int row = index / Cols;
+            return new Rectangle(
+                Pad + col * (CellW + Gap),
+                Pad + 24 + row * (CellH + Gap),
+                CellW,
+                CellH);
+        }
+
+        private int HitTestCell(Point pt)
+        {
+            int total = IconRenderer.AllIconKinds.Length;
+            for (int i = 0; i < total; i++)
+            {
+                if (GetCellRect(i).Contains(pt)) return i;
+            }
+            return -1;
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            int idx = HitTestCell(e.Location);
+            if (idx != _hoverIdx)
+            {
+                _hoverIdx = idx;
+                Cursor = idx >= 0 ? Cursors.Hand : Cursors.Default;
+                Invalidate();
+            }
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (e.Button != MouseButtons.Left) return;
+            int idx = HitTestCell(e.Location);
+            if (idx >= 0 && idx < IconRenderer.AllIconKinds.Length)
+            {
+                DeviceIconKind chosen = IconRenderer.AllIconKinds[idx];
+                CloseSafely();
+                if (_onPick != null) _onPick(chosen);
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+
+            Color bg = _dark ? Color.FromArgb(40, 40, 44) : Color.White;
+            Color cellBg = _dark ? Color.FromArgb(50, 50, 56) : Color.FromArgb(245, 246, 248);
+            Color hoverBg = _dark ? Color.FromArgb(62, 62, 70) : Color.FromArgb(234, 238, 244);
+            Color selBg = _dark ? Color.FromArgb(48, 60, 74) : Color.FromArgb(228, 240, 252);
+            Color border = _dark ? Color.FromArgb(66, 66, 74) : Color.FromArgb(216, 218, 224);
+            Color muted = _dark ? Color.FromArgb(164, 166, 174) : Color.FromArgb(98, 100, 108);
+
+            g.Clear(bg);
+            if (!_dwmRounded)
+            {
+                using (Pen p = new Pen(border, 1f)) g.DrawRectangle(p, 0, 0, Width - 1, Height - 1);
+            }
+
+            using (Font fHdr = new Font("Segoe UI", 10.5f, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Brush bh = new SolidBrush(muted))
+            {
+                g.DrawString("ВЫБЕРИТЕ ЗНАЧОК УСТРОЙСТВА", fHdr, bh, Pad, Pad + 3f);
+            }
+
+            using (Font fCell = new Font("Segoe UI", 11.0f, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (Brush bFg = new SolidBrush(_fg))
+            using (Brush bMuted = new SolidBrush(muted))
+            using (StringFormat sf = new StringFormat(StringFormatFlags.NoWrap))
+            {
+                sf.Alignment = StringAlignment.Center;
+                sf.LineAlignment = StringAlignment.Center;
+                sf.Trimming = StringTrimming.EllipsisCharacter;
+
+                for (int i = 0; i < IconRenderer.AllIconKinds.Length; i++)
+                {
+                    DeviceIconKind k = IconRenderer.AllIconKinds[i];
+                    Rectangle r = GetCellRect(i);
+                    bool isSel = (k == _selected);
+                    bool isHov = (i == _hoverIdx);
+
+                    RectangleF rf = new RectangleF(r.X + 0.5f, r.Y + 0.5f, r.Width - 1f, r.Height - 1f);
+                    using (GraphicsPath gp = IconRenderer.CreateRoundedRect(rf, 7f))
+                    using (Brush cb = new SolidBrush(isSel ? selBg : (isHov ? hoverBg : cellBg)))
+                    using (Pen cp = new Pen(isSel ? _accent : (isHov ? border : Color.Transparent), isSel ? 1.4f : 1f))
+                    {
+                        g.FillPath(cb, gp);
+                        if (isSel || isHov) g.DrawPath(cp, gp);
+                    }
+
+                    Color icAc = IconRenderer.GetAccentColor(k, _dark, false);
+                    IconRenderer.DrawDeviceGlyph(
+                        g,
+                        k,
+                        new RectangleF(r.X + (r.Width - 24f) / 2f, r.Y + 11f, 24f, 24f),
+                        _fg,
+                        icAc,
+                        true);
+
+                    g.DrawString(
+                        IconRenderer.GetIconDisplayName(k),
+                        fCell,
+                        isSel || isHov ? bFg : bMuted,
+                        new RectangleF(r.X + 3f, r.Y + 38f, r.Width - 6f, 20f),
+                        sf);
+                }
+            }
+        }
+    }
+
     internal class DropdownItem
     {
         public string Label;
-        public DeviceIconKind IconKind;
         public object Tag;
     }
 
@@ -930,7 +1730,6 @@ namespace AudioSwitcher
         private readonly Color _border;
         private readonly Color _accent;
         private readonly Color _fg;
-        private readonly bool _showIcon;
 
         public readonly List<DropdownItem> Items = new List<DropdownItem>();
         private int _selectedIndex = -1;
@@ -949,7 +1748,7 @@ namespace AudioSwitcher
             get { return (_selectedIndex >= 0 && _selectedIndex < Items.Count) ? Items[_selectedIndex].Tag : null; }
         }
 
-        public FluentDropdown(bool dark, Color bg, Color hoverBg, Color border, Color accent, Color fg, bool showIcon)
+        public FluentDropdown(bool dark, Color bg, Color hoverBg, Color border, Color accent, Color fg)
         {
             _dark = dark;
             _bg = bg;
@@ -957,23 +1756,9 @@ namespace AudioSwitcher
             _border = border;
             _accent = accent;
             _fg = fg;
-            _showIcon = showIcon;
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
             BackColor = Color.Transparent;
             Cursor = Cursors.Hand;
-        }
-
-        public void SelectByDeviceId(string id)
-        {
-            for (int i = 0; i < Items.Count; i++)
-            {
-                AudioDeviceInfo info = Items[i].Tag as AudioDeviceInfo;
-                if (info != null && string.Equals(info.Id, id, StringComparison.OrdinalIgnoreCase))
-                {
-                    SelectedIndex = i;
-                    return;
-                }
-            }
         }
 
         protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); _hovered = true; Invalidate(); }
@@ -988,23 +1773,10 @@ namespace AudioSwitcher
                 _popup.Close();
                 return;
             }
-            OpenPopup();
-        }
-
-        private void OpenPopup()
-        {
             _open = true;
             Invalidate();
-            _popup = new FluentDropdownPopup(_dark, _accent, _fg, _showIcon, Items, _selectedIndex, idx =>
-            {
-                SelectedIndex = idx;
-            });
-            _popup.FormClosed += (s, e) =>
-            {
-                _open = false;
-                _popup = null;
-                Invalidate();
-            };
+            _popup = new FluentDropdownPopup(_dark, _accent, _fg, Items, _selectedIndex, idx => { SelectedIndex = idx; });
+            _popup.FormClosed += (s, args) => { _open = false; _popup = null; Invalidate(); };
             Point screenLoc = PointToScreen(new Point(0, Height + 3));
             _popup.ShowAt(screenLoc, Width);
         }
@@ -1027,28 +1799,17 @@ namespace AudioSwitcher
             if (_selectedIndex >= 0 && _selectedIndex < Items.Count)
             {
                 DropdownItem item = Items[_selectedIndex];
-                float tx = 10f;
-                if (_showIcon)
-                {
-                    Color icAccent = item.IconKind == DeviceIconKind.Headphones
-                        ? _accent
-                        : (_dark ? Color.FromArgb(96, 214, 108) : Color.FromArgb(16, 124, 16));
-                    IconRenderer.DrawDeviceGlyph(g, item.IconKind, new RectangleF(10f, (Height - 15f) / 2f, 15f, 15f), _fg, icAccent, true);
-                    tx = 32f;
-                }
-
-                float tw = Math.Max(10f, Width - tx - 26f);
-                using (Font font = new Font("Segoe UI", 12.8f, FontStyle.Regular, GraphicsUnit.Pixel))
+                float tw = Math.Max(10f, Width - 36f);
+                using (Font font = new Font("Segoe UI", 12.6f, FontStyle.Regular, GraphicsUnit.Pixel))
                 using (Brush tb = new SolidBrush(_fg))
                 using (StringFormat sf = new StringFormat(StringFormatFlags.NoWrap))
                 {
                     sf.LineAlignment = StringAlignment.Center;
                     sf.Trimming = StringTrimming.EllipsisCharacter;
-                    g.DrawString(item.Label, font, tb, new RectangleF(tx, 0f, tw, Height), sf);
+                    g.DrawString(item.Label, font, tb, new RectangleF(10f, 0f, tw, Height), sf);
                 }
             }
 
-            // Modern downward chevron (no native white box arrow!)
             float cx = Width - 15f;
             float cy = Height / 2f - 1.5f;
             using (Pen cp = new Pen(_dark ? Color.FromArgb(192, 194, 202) : Color.FromArgb(96, 98, 106), 1.5f))
@@ -1077,7 +1838,6 @@ namespace AudioSwitcher
         private readonly bool _dark;
         private readonly Color _accent;
         private readonly Color _fg;
-        private readonly bool _showIcon;
         private readonly List<DropdownItem> _items;
         private readonly int _selectedIdx;
         private readonly Action<int> _onSelect;
@@ -1092,7 +1852,6 @@ namespace AudioSwitcher
             bool dark,
             Color accent,
             Color fg,
-            bool showIcon,
             List<DropdownItem> items,
             int selectedIdx,
             Action<int> onSelect)
@@ -1100,7 +1859,6 @@ namespace AudioSwitcher
             _dark = dark;
             _accent = accent;
             _fg = fg;
-            _showIcon = showIcon;
             _items = items;
             _selectedIdx = selectedIdx;
             _onSelect = onSelect;
@@ -1202,7 +1960,7 @@ namespace AudioSwitcher
                 using (Pen p = new Pen(border, 1f)) g.DrawRectangle(p, 0, 0, Width - 1, Height - 1);
             }
 
-            using (Font f = new Font("Segoe UI", 12.8f, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (Font f = new Font("Segoe UI", 12.6f, FontStyle.Regular, GraphicsUnit.Pixel))
             using (Brush tb = new SolidBrush(_fg))
             using (Brush ab = new SolidBrush(_accent))
             using (StringFormat sf = new StringFormat(StringFormatFlags.NoWrap))
@@ -1231,16 +1989,7 @@ namespace AudioSwitcher
                         }
                     }
 
-                    float tx = row.X + 11f;
-                    if (_showIcon)
-                    {
-                        Color icAc = _items[i].IconKind == DeviceIconKind.Headphones
-                            ? _accent
-                            : (_dark ? Color.FromArgb(96, 214, 108) : Color.FromArgb(16, 124, 16));
-                        IconRenderer.DrawDeviceGlyph(g, _items[i].IconKind, new RectangleF(tx, row.Y + (row.Height - 15f) / 2f, 15f, 15f), _fg, icAc, true);
-                        tx += 22f;
-                    }
-                    g.DrawString(_items[i].Label, f, tb, new RectangleF(tx, row.Y, row.Right - tx - 6f, row.Height), sf);
+                    g.DrawString(_items[i].Label, f, tb, new RectangleF(row.X + 11f, row.Y, row.Width - 16f, row.Height), sf);
                 }
             }
         }

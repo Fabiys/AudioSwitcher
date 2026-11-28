@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
@@ -10,7 +11,35 @@ namespace AudioSwitcher
     public enum DeviceIconKind
     {
         Headphones = 0,
-        Speakers = 1
+        Speakers = 1,
+        Tv = 2,
+        Monitor = 3,
+        Soundbar = 4,
+        Headset = 5,
+        Earbuds = 6,
+        Bluetooth = 7,
+        Gamepad = 8,
+        StudioDac = 9,
+        Laptop = 10,
+        Optical = 11,
+        HiFiAmp = 12,
+        Subwoofer = 13,
+        PortableSpeaker = 14,
+        SmartSpeaker = 15,
+        Projector = 16,
+        DesktopPc = 17,
+        Mixer = 18,
+        Microphone = 19,
+        Vinyl = 20,
+        VrHeadset = 21,
+        MusicNote = 22,
+        Equalizer = 23,
+        Cinema = 24,
+        NightMoon = 25,
+        PhoneCall = 26,
+        HomeRoom = 27,
+        Broadcast = 28,
+        AudioToggle = 29
     }
 
     [DataContract]
@@ -19,16 +48,30 @@ namespace AudioSwitcher
         [DataMember] public string DeviceId { get; set; }
         [DataMember] public string DeviceName { get; set; }
         [DataMember] public string Label { get; set; }
-        [DataMember] public int IconKind { get; set; } // 0 = Headphones, 1 = Speakers
+        [DataMember] public int IconKind { get; set; }
+
+        public DeviceSlot Clone()
+        {
+            return new DeviceSlot
+            {
+                DeviceId = this.DeviceId,
+                DeviceName = this.DeviceName,
+                Label = this.Label,
+                IconKind = this.IconKind
+            };
+        }
     }
 
     [DataContract]
     public class AppConfig
     {
+        [DataMember] public List<DeviceSlot> Devices { get; set; }
         [DataMember] public DeviceSlot DeviceA { get; set; }
         [DataMember] public DeviceSlot DeviceB { get; set; }
         [DataMember] public int HotkeyModifiers { get; set; }
         [DataMember] public int HotkeyKey { get; set; }
+        [DataMember] public bool ShowWidget { get; set; }
+        [DataMember] public int WidgetIconSizePx { get; set; }
         [DataMember] public bool CompactMode { get; set; }
         [DataMember] public bool AutoPosition { get; set; }
         [DataMember] public int OffsetFromTrayPx { get; set; }
@@ -49,6 +92,8 @@ namespace AudioSwitcher
 
         private void SetWidgetDefaults()
         {
+            ShowWidget = true;
+            WidgetIconSizePx = ConfigManager.DefaultWidgetIconSizePx;
             CompactMode = false;
             AutoPosition = true;
             OffsetFromTrayPx = 6;
@@ -67,7 +112,7 @@ namespace AudioSwitcher
 
             try
             {
-                System.Collections.Generic.List<AudioDeviceInfo> active = CoreAudio.GetActiveRenderDevices();
+                List<AudioDeviceInfo> active = CoreAudio.GetActiveRenderDevices();
                 bool foundPreset = false;
                 foreach (AudioDeviceInfo d in active)
                 {
@@ -95,20 +140,24 @@ namespace AudioSwitcher
             }
             catch { }
 
-            cfg.DeviceA = new DeviceSlot
+            DeviceSlot s1 = new DeviceSlot
             {
                 DeviceId = defaultAId,
                 DeviceName = defaultAName,
                 Label = "Колонки",
                 IconKind = (int)DeviceIconKind.Speakers
             };
-            cfg.DeviceB = new DeviceSlot
+            DeviceSlot s2 = new DeviceSlot
             {
                 DeviceId = defaultBId,
                 DeviceName = defaultBName,
                 Label = "Наушники",
                 IconKind = (int)DeviceIconKind.Headphones
             };
+
+            cfg.Devices = new List<DeviceSlot> { s1, s2 };
+            cfg.DeviceA = s1.Clone();
+            cfg.DeviceB = s2.Clone();
             cfg.HotkeyModifiers = 0;
             cfg.HotkeyKey = 0;
             return cfg;
@@ -267,6 +316,123 @@ namespace AudioSwitcher
             return changed;
         }
 
+        public const int MinWidgetIconSizePx = 12;
+        public const int MaxWidgetIconSizePx = 36;
+        public const int DefaultWidgetIconSizePx = 16;
+
+        public static int ClampWidgetIconSize(int raw)
+        {
+            if (raw <= 0) return DefaultWidgetIconSizePx;
+            if (raw < MinWidgetIconSizePx) return MinWidgetIconSizePx;
+            if (raw > MaxWidgetIconSizePx) return MaxWidgetIconSizePx;
+            return raw;
+        }
+
+        public static DeviceIconKind ClampIconKind(int raw)
+        {
+            if (Enum.IsDefined(typeof(DeviceIconKind), raw)) return (DeviceIconKind)raw;
+            return DeviceIconKind.Speakers;
+        }
+
+        public static void NormalizeDevices(AppConfig cfg)
+        {
+            if (cfg == null) return;
+            cfg.WidgetIconSizePx = ClampWidgetIconSize(cfg.WidgetIconSizePx);
+            if (cfg.Devices == null) cfg.Devices = new List<DeviceSlot>();
+
+            if (cfg.Devices.Count == 0)
+            {
+                if (cfg.DeviceA != null) cfg.Devices.Add(cfg.DeviceA.Clone());
+                if (cfg.DeviceB != null) cfg.Devices.Add(cfg.DeviceB.Clone());
+            }
+
+            if (cfg.Devices.Count == 0)
+            {
+                AppConfig def = AppConfig.CreateDefault();
+                cfg.Devices = def.Devices;
+            }
+            else if (cfg.Devices.Count == 1)
+            {
+                cfg.Devices.Add(cfg.Devices[0].Clone());
+            }
+
+            for (int i = 0; i < cfg.Devices.Count; i++)
+            {
+                DeviceSlot s = cfg.Devices[i];
+                if (s == null)
+                {
+                    s = new DeviceSlot { DeviceId = string.Empty, DeviceName = string.Empty, Label = "Устр. " + (i + 1), IconKind = (int)DeviceIconKind.Speakers };
+                    cfg.Devices[i] = s;
+                }
+                s.IconKind = (int)ClampIconKind(s.IconKind);
+                if (string.IsNullOrEmpty(s.Label))
+                {
+                    s.Label = IconRenderer.GetIconDefaultLabel((DeviceIconKind)s.IconKind);
+                }
+            }
+
+            cfg.DeviceA = cfg.Devices[0].Clone();
+            cfg.DeviceB = cfg.Devices[1].Clone();
+            if (cfg.OffsetFromTrayPx < 0) cfg.OffsetFromTrayPx = 6;
+            if (cfg.OffsetFromTrayPx > 600) cfg.OffsetFromTrayPx = 600;
+        }
+
+        public static int FindSlotIndexById(AppConfig cfg, string deviceId)
+        {
+            if (cfg == null || cfg.Devices == null || string.IsNullOrEmpty(deviceId)) return -1;
+            for (int i = 0; i < cfg.Devices.Count; i++)
+            {
+                if (string.Equals(cfg.Devices[i].DeviceId, deviceId, StringComparison.OrdinalIgnoreCase))
+                {
+                    return i;
+                }
+            }
+            return -1;
+        }
+
+        public static DeviceSlot FindSlotById(AppConfig cfg, string deviceId)
+        {
+            int idx = FindSlotIndexById(cfg, deviceId);
+            return idx >= 0 ? cfg.Devices[idx] : null;
+        }
+
+        /// <summary>
+        /// Resolves the next device in the configured cycle (1 -> 2 -> 3 -> ... -> 1),
+        /// automatically skipping temporarily disconnected/unplugged endpoints (such as an off TV).
+        /// </summary>
+        public static DeviceSlot GetNextSlot(AppConfig cfg, string currentDefaultId, List<AudioDeviceInfo> activeDevices)
+        {
+            NormalizeDevices(cfg);
+            if (cfg.Devices == null || cfg.Devices.Count == 0) return null;
+
+            HashSet<string> activeIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (activeDevices != null)
+            {
+                foreach (AudioDeviceInfo d in activeDevices)
+                {
+                    if (!string.IsNullOrEmpty(d.Id)) activeIds.Add(d.Id);
+                }
+            }
+
+            int curIdx = FindSlotIndexById(cfg, currentDefaultId);
+            int count = cfg.Devices.Count;
+            int startStep = curIdx >= 0 ? 1 : 0;
+
+            for (int step = startStep; step < count + startStep; step++)
+            {
+                int candIdx = (curIdx < 0 ? step : (curIdx + step)) % count;
+                if (candIdx == curIdx && count > 1) continue;
+                DeviceSlot cand = cfg.Devices[candIdx];
+                if (activeIds.Count == 0 || activeIds.Contains(cand.DeviceId))
+                {
+                    return cand;
+                }
+            }
+
+            int fallbackIdx = curIdx >= 0 ? (curIdx + 1) % count : 0;
+            return cfg.Devices[fallbackIdx];
+        }
+
         public static string GetConfigPath()
         {
             string exeDir = AppDomain.CurrentDomain.BaseDirectory;
@@ -310,14 +476,11 @@ namespace AudioSwitcher
                 {
                     DataContractJsonSerializer ser = new DataContractJsonSerializer(typeof(AppConfig));
                     AppConfig loaded = ser.ReadObject(ms) as AppConfig;
-                    if (loaded == null || loaded.DeviceA == null || loaded.DeviceB == null)
+                    if (loaded == null)
                     {
                         return AppConfig.CreateDefault();
                     }
-                    if (string.IsNullOrEmpty(loaded.DeviceA.Label)) loaded.DeviceA.Label = "Устр. 1";
-                    if (string.IsNullOrEmpty(loaded.DeviceB.Label)) loaded.DeviceB.Label = "Устр. 2";
-                    if (loaded.OffsetFromTrayPx < 0) loaded.OffsetFromTrayPx = 6;
-                    if (loaded.OffsetFromTrayPx > 600) loaded.OffsetFromTrayPx = 600;
+                    NormalizeDevices(loaded);
                     return loaded;
                 }
             }
@@ -329,6 +492,7 @@ namespace AudioSwitcher
 
         public static void Save(AppConfig config)
         {
+            NormalizeDevices(config);
             string path = GetConfigPath();
             string dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
