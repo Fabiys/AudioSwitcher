@@ -17,9 +17,9 @@
 ## Скриншоты
 
 <p align="center">
-  <img src="assets/screenshots/taskbar-widget.png" alt="Виджет на панели задач Windows 11" width="680" />
+  <img src="assets/screenshots/taskbar-widget.png" alt="Виджет на панели задач Windows 11" width="281" />
   <br />
-  <sub><b>Виджет на панели задач Windows 11:</b> компактная иконка без рамки или кнопка с подписью устройства (размер 12–36 px)</sub>
+  <sub><b>Виджет на панели задач Windows 11:</b> переключает аудиовыход в один клик (компактный режим или кнопка с подписью)</sub>
 </p>
 
 <table align="center">
